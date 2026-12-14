@@ -1,14 +1,786 @@
 ---
 title: "Part 1 — Thinking Architecturally in Godot"
-description: "Foundational principles of game architecture in Godot 4."
+description: "Foundations of maintainable Godot 4 game architecture: scenes, objects, composition, state ownership, dependencies, and lifetimes."
+sidebar:
+  order: 1
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
 ---
+
+**Volume I — Foundations · Review draft · Godot 4 / GDScript**
+
+Learning to use an engine and learning to engineer a game with that engine are different skills. Individual tutorials explain movement, collision, inventory, dialogue, and other features; architecture explains how those features can coexist and evolve without making the whole project difficult to change.
+
+This chapter establishes a decision-making model for the rest of the handbook. It does not prescribe a universal framework. The examples assume a single-player game and use 2D where dimensionality matters, but most of the principles also apply to 3D and turn-based games.
+
+By the end, you should be able to choose appropriate Godot base classes, distinguish configuration from runtime state, establish ownership and dependencies, and decide when additional abstraction is justified.
+
+:::note[How to use this chapter]
+The official Godot documentation establishes engine behavior. Named patterns come from established programming literature. The specific architecture recommendations in this guide are synthesized heuristics, not mandatory engine rules. Code examples are illustrative and have not yet been executed in a Godot project.
+:::
 
 ## 1.1 — What makes good game architecture?
 
-Architecture is the organization of responsibilities,
-dependencies, data and behavior within an application.
+Architecture is the organization of responsibilities, dependencies, data, and behavior within an application. Good architecture makes the next feature easier to implement without making existing features unnecessarily complicated.
+
+Consider an action RPG as it develops:
+
+| Stage | Requirements |
+| --- | --- |
+| Prototype | Player movement and attacks |
+| Early development | Enemies, health, damage |
+| Expanded gameplay | Weapons, armor, equipment |
+| Advanced gameplay | Resistances, buffs, status effects |
+| Production | Saving, AI, UI, content creation |
+
+A design that only accommodates the prototype can become difficult to extend. A design that accommodates every conceivable future requirement may prevent the prototype from being completed at all.
+
+```text
+Development friction as a project grows (conceptual)
+
+Underengineered:  low initially  ---> rises sharply with changes
+Overengineered:   high initially ---> abstractions may remain unused
+Evolving design:  modest initially -> rises as real needs justify it
+```
+
+This is a qualitative illustration, not measured performance data. Architecture has a cost even when it is well designed.
+
+| Property | What it means in a game |
+| --- | --- |
+| Maintainability | Existing behavior is understandable and modifiable. |
+| Extensibility | New variants do not require unrelated rewrites. |
+| Reusability | A capability can be used in multiple appropriate contexts. |
+| Testability | Important rules can be verified independently. |
+| Predictability | State changes and consequences can be traced. |
+| Composability | Smaller capabilities can form larger systems. |
+| Performance | Runtime costs fit the workload. |
+| Authorability | New content can be created efficiently. |
+
+Authorability deserves special attention. An elegant combat system that makes every new weapon require changes to five unrelated scripts is not necessarily good architecture. A designer should be able to create another ordinary weapon by configuring data, while genuinely novel mechanics should have a clear extension point.
+
+:::tip[Scalability is not just performance]
+Scalability in games includes scaling content production, code maintenance, and the number of interacting mechanics. Optimize each according to demonstrated needs.
+:::
 
 ## 1.2 — Godot's architectural model
 
-Godot provides a hybrid model combining object-oriented
-programming, scene composition and event-driven communication.
+Godot combines object-oriented scripts, hierarchical scene composition, event-driven communication, and configurable data objects. It is not inherently a conventional data-oriented entity-component system (ECS), and it does not require an enterprise application framework. See the [Godot design philosophy][philosophy] and [scene organization guidance][scenes].
+
+### Fundamental building blocks
+
+| Building block | Architectural purpose |
+| --- | --- |
+| `Object` | Base functionality, properties, methods, and signals |
+| `RefCounted` | Automatically reference-counted logic and runtime data |
+| `Resource` | Reference-counted, serializable, editor-configurable objects |
+| `Node` | Objects participating in a scene tree and its lifecycle |
+| `PackedScene` | Serializable scene definition that can instantiate a hierarchy |
+| Signal | Notification to connected callables |
+| Group | Categorization and discovery of nodes |
+| Autoload | Node made available across scene changes |
+
+Understanding these primitives is more useful than immediately memorizing a catalog of patterns.
+
+### Traditional patterns and Godot
+
+| Traditional pattern | Godot-oriented starting point |
+| --- | --- |
+| Observer | Signals |
+| Component | Node composition or composed objects |
+| Singleton | Autoload, by convention |
+| Prototype | Scene instantiation or Resource duplication |
+| Flyweight | Shared definitions and independent runtime instances |
+| Composite | Scene hierarchies or explicit composite objects |
+| Factory | PackedScene plus creation policy |
+| Strategy | Interchangeable Resources or RefCounted objects |
+| State | Enum, state objects, or state nodes |
+| Command | Callable or dedicated command object |
+| Update Method | `_process()` and `_physics_process()` |
+| Service Locator | Explicit registry or Autoload-based lookup |
+| Mediator | Coordinating node or controller |
+
+These are approximate correspondences, not exact equivalents. For example, Godot does not enforce that an Autoload's script can have only one instance. Likewise, a scene tree resembles a Composite but does not automatically implement every property of that design pattern. Later chapters examine the intent and trade-offs of each pattern.
+
+## 1.3 — Choosing between Node, Resource and RefCounted
+
+A common mistake is making everything a Node merely because Godot revolves around scenes. The engine provides several object lifetimes and capabilities. See [node alternatives][alternatives] and the [Object][object], [RefCounted][refcounted], [Resource][resource], and [Node][node] API references.
+
+### Node
+
+Choose a Node when the responsibility benefits from scene-tree participation: physics, timers, frame callbacks, transforms, input callbacks, or editor-authored composition.
+
+```gdscript title="lifetime_component.gd"
+class_name LifetimeComponent
+extends Node
+
+signal expired
+
+@export var duration: float = 3.0
+var _elapsed: float = 0.0
+
+func _process(delta: float) -> void:
+    _elapsed += delta
+    if _elapsed >= duration:
+        set_process(false)
+        expired.emit()
+```
+
+This component announces expiration once. A projectile root could connect `expired` to `queue_free()`; a different owner could instead return itself to a pool. The component does not need to assume that its parent should be destroyed.
+
+A version calling `get_parent().queue_free()` is simpler if the parent relationship and destruction behavior are intentionally part of the contract. The signal version trades some wiring for flexibility.
+
+### RefCounted
+
+Choose `RefCounted` for independently owned runtime information or logic that does not require tree participation: inventory models, dialogue evaluation, card-game rules, quest records, or combat calculations.
+
+```gdscript title="damage_calculator.gd"
+class_name DamageCalculator
+extends RefCounted
+
+func calculate(base_damage: float, armor: float) -> float:
+    var mitigation := maxf(armor, 0.0)
+    return base_damage * 100.0 / (100.0 + mitigation)
+```
+
+```gdscript
+var calculator := DamageCalculator.new()
+var damage := calculator.calculate(25.0, 10.0)
+```
+
+This illustrative formula assumes nonnegative base damage. There is no need to allocate a scene node to perform it. Because it has no instance state, a static method is even simpler:
+
+```gdscript title="damage_calculator.gd — alternative"
+class_name DamageCalculator
+extends RefCounted
+
+static func calculate(base_damage: float, armor: float) -> float:
+    return base_damage * 100.0 / (100.0 + maxf(armor, 0.0))
+```
+
+Call this alternative with `DamageCalculator.calculate(25.0, 10.0)`. These are alternative scripts, not two classes to register simultaneously. RefCounted instances are freed when references are released; reference cycles require deliberate management.
+
+### Resource
+
+Choose a Resource when information or behavior should be authored in the Inspector, saved as an asset, or shared between instances.
+
+```gdscript title="weapon_definition.gd"
+class_name WeaponDefinition
+extends Resource
+
+@export var display_name: String
+@export var max_ammo: int = 30
+@export var base_damage: float = 10.0
+@export var attack_interval: float = 0.5
+@export var icon: Texture2D
+@export var projectile_scene: PackedScene
+```
+
+Create separate `.tres` assets using this class. Each represents a different weapon definition without requiring another weapon script.
+
+```text
+                 WeaponDefinition.gd (schema)
+                  /          |          \
+            rifle.tres   bow.tres    staff.tres
+```
+
+Resources can contain methods and polymorphic behavior as well as data. A Resource representing a configurable effect might implement an `apply()` method, with subclasses for healing or damage. Parts 4 and 5 will explore this approach further.
+
+### Object
+
+Directly extending `Object` is uncommon for ordinary gameplay models. Unlike `RefCounted`, a manually created Object generally requires explicit freeing. Choose it only when the lifetime model or integration requires it.
+
+### Decision reference
+
+| Capability | Node | Resource | RefCounted |
+| --- | --- | --- | --- |
+| Scene-tree participation | Yes | No | No |
+| Automatic process callbacks in tree | Yes | No | No |
+| Reference-counted lifetime | No | Yes | Yes |
+| Signals and methods | Yes | Yes | Yes |
+| Standalone `.tres` serialization | No | Yes | No |
+| Inspector-editable Resource asset | No | Yes | No |
+| Isolated gameplay logic | Possible | Yes | Yes |
+
+Nodes also expose Inspector properties and can be serialized as part of a scene. Resources inherit from RefCounted; the columns describe their distinct practical roles rather than mutually exclusive type hierarchies.
+
+<details>
+<summary>Practice: classify a responsibility</summary>
+
+Choose a starting type for a collision sensor, a card definition, an individual card in a player's hand, and a stateless damage formula.
+
+A reasonable answer is Area2D (Node), Resource, RefCounted, and a static method respectively. The choice may change if the requirements change: for example, a card instance might also have a separate Control scene for presentation.
+
+</details>
+
+## 1.4 — Configuration versus runtime state
+
+**Configuration describes what something is supposed to be. Runtime state describes what has happened to a particular instance.**
+
+| Weapon configuration | Weapon runtime state |
+| --- | --- |
+| Maximum ammunition | Current ammunition |
+| Base damage | Temporary damage modifier |
+| Reload duration | Remaining reload time |
+| Weapon name | Current owner |
+| Maximum durability | Current durability |
+
+These categories have different lifetimes and sharing requirements.
+
+### The problematic implementation
+
+```gdscript title="weapon.gd"
+class_name Weapon
+extends Resource
+
+@export var max_ammo: int = 30
+var current_ammo: int = 30
+
+func fire() -> void:
+    current_ammo -= 1
+```
+
+If two characters reference the same Resource instance, firing either weapon changes the ammunition seen by both. Godot normally caches Resources loaded from the same path; see [Resources][resources] and the [Resource API][resource]. This simplified example also omits empty-magazine validation.
+
+```text
+Player A ──┐
+           ├── rifle.tres (one mutable instance)
+Player B ──┘     current_ammo: 29
+```
+
+### Improved implementation
+
+Separate the definition from the runtime instance. Use the `WeaponDefinition` from Section 1.3 (only maximum ammunition and base damage are relevant here).
+
+```gdscript title="weapon_instance.gd"
+class_name WeaponInstance
+extends RefCounted
+
+var definition: WeaponDefinition
+var current_ammo: int
+
+func _init(data: WeaponDefinition) -> void:
+    definition = data
+    current_ammo = definition.max_ammo
+
+func fire() -> bool:
+    if current_ammo <= 0:
+        return false
+    current_ammo -= 1
+    return true
+```
+
+After creating `res://weapons/rifle.tres` with maximum ammunition set to 30:
+
+```gdscript
+var rifle_definition: WeaponDefinition = preload("res://weapons/rifle.tres")
+var player_weapon := WeaponInstance.new(rifle_definition)
+var enemy_weapon := WeaponInstance.new(rifle_definition)
+
+player_weapon.fire()
+print(player_weapon.current_ammo) # 29
+print(enemy_weapon.current_ammo)  # 30
+```
+
+```text
+Player A -> WeaponInstance A (ammo: 29) ──┐
+                                        ├── rifle.tres
+Player B -> WeaponInstance B (ammo: 30) ──┘   max_ammo: 30
+                                             base_damage: 10
+```
+
+| Operation | Shared mutable weapon: A / B | Separate instances: A / B |
+| --- | --- | --- |
+| Initialize | 30 / 30 | 30 / 30 |
+| A fires | 29 / 29 | 29 / 30 |
+| A fires again | 28 / 28 | 28 / 30 |
+| B fires | 27 / 27 | 28 / 29 |
+
+The table is a trace of the intended behavior, not a running simulation.
+
+### Are Resources always immutable?
+
+No. Godot does not enforce immutable Resources. `resource_local_to_scene` and duplication can be used for independent instances when appropriate. Duplication semantics depend on the API and nested resources; consult the Resource reference before assuming that duplicating an outer object isolates all its contents. Treat shared configuration Resources as read-only during gameplay by default. Keep temporary changes in runtime state unless mutable shared configuration is intentional.
+
+This resembles the [Flyweight pattern][flyweight], which separates shared information from instance-specific information. It is a useful design even when memory savings are not the principal motivation.
+
+:::caution[Shared does not mean immutable]
+If you modify `definition.base_damage`, every weapon using that definition can observe the change. An individual damage bonus belongs on the weapon instance or in a modifier system instead.
+:::
+
+## 1.5 — Composition versus inheritance
+
+Inheritance expresses specialization. Composition assembles capabilities.
+
+### Inheritance
+
+A shallow hierarchy may be perfectly reasonable:
+
+```text
+Character
+├── Player
+└── Enemy
+    ├── FlyingEnemy
+    └── GroundEnemy
+```
+
+But independently varying capabilities can create a combinatorial problem:
+
+```text
+Enemy
+├── FlyingEnemy
+│   ├── FlyingRangedEnemy
+│   └── FlyingMeleeEnemy
+└── GroundEnemy
+    ├── GroundRangedEnemy
+    └── GroundMeleeEnemy
+```
+
+Where should regeneration live if both ground and flying enemies can regenerate? Adding subclasses for every combination makes structural reuse difficult.
+
+### Composition
+
+| Capability | Player | Flying enemy | Ground enemy | Crate |
+| --- | --- | --- | --- | --- |
+| Health | Yes | Yes | Yes | Yes |
+| Ground movement | Yes | No | Yes | No |
+| Flight | No | Yes | No | No |
+| Input | Yes | No | No | No |
+| AI | No | Yes | Yes | No |
+| Regeneration | Optional | Optional | Optional | No |
+
+Each entity can contain the capabilities it needs. A crate does not need to inherit from Character merely to have health.
+
+Composition introduces coordination questions: how components obtain dependencies, which component owns each piece of state, who controls execution order, and how other objects interact with the entity. Splitting a large script into smaller scripts alone does not solve these problems. Part 2 treats those questions in depth. See Nystrom's [Component pattern][component].
+
+### When inheritance is appropriate
+
+Use inheritance for meaningful specialization and interchangeable behavioral contracts. For example:
+
+```gdscript title="requirement.gd"
+class_name Requirement
+extends Resource
+
+func is_met(_player_level: int) -> bool:
+    return false
+```
+
+```gdscript title="level_requirement.gd"
+class_name LevelRequirement
+extends Requirement
+
+@export var required_level: int = 1
+
+func is_met(player_level: int) -> bool:
+    return player_level >= required_level
+```
+
+The caller supplies runtime context rather than modifying shared configuration. The base implementation deliberately fails closed; a more extensive rule system could define a richer context and an explicit abstract contract. This small example illustrates polymorphism, not a finished quest system.
+
+Inheritance is useful for families of strategies, requirements, effects, commands, states, and stable specializations of engine classes. Composition is useful when capabilities vary independently. Godot also supports scene inheritance and nested scene composition; see [Godot classes][classes] and [scenes versus scripts][scene_scripts].
+
+:::tip
+Use inheritance to establish meaningful specialization or common contracts. Use composition to assemble independently varying capabilities. Neither is universally superior.
+:::
+
+## 1.6 — Encapsulation and state ownership
+
+### Weak encapsulation
+
+```gdscript title="health_component.gd — initial approach"
+class_name HealthComponent
+extends Node
+
+@export var max_health: int = 100
+var current_health: int = 100
+```
+
+Another object might write `enemy.health.current_health -= 25`. Initially that works, but adding invulnerability, bounds checking, death events, statistics, healing restrictions, or UI notifications forces every writer to understand additional requirements. The initial values can even disagree when maximum health is changed in the Inspector.
+
+### Stronger encapsulation
+
+```gdscript title="health_component.gd"
+class_name HealthComponent
+extends Node
+
+signal health_changed(current: int, maximum: int)
+signal died
+
+@export_range(1, 10000) var max_health: int = 100
+var _current_health: int
+
+func _ready() -> void:
+    _current_health = maxi(1, max_health)
+    max_health = _current_health
+
+func get_health() -> int:
+    return _current_health
+
+func is_alive() -> bool:
+    return _current_health > 0
+
+func take_damage(amount: int) -> void:
+    if amount <= 0 or not is_alive():
+        return
+    _current_health = maxi(0, _current_health - amount)
+    health_changed.emit(_current_health, max_health)
+    if _current_health == 0:
+        died.emit()
+
+func heal(amount: int) -> void:
+    if amount <= 0 or not is_alive():
+        return
+    _current_health = mini(max_health, _current_health + amount)
+    health_changed.emit(_current_health, max_health)
+```
+
+This example assumes initialization has completed before use, maximum health stays fixed during gameplay, and observers do not recursively mutate health during signal delivery. A production system permitting runtime maximum-health changes or reentrant reactions needs an explicit policy. Part 2 discusses initialization, and Part 3 will discuss notification timing.
+
+```text
+Damage source ── take_damage() ──┐
+                                v
+                          HealthComponent
+                          owns health and rules
+                                ^
+Healing source ───── heal() ────┘
+
+HealthComponent ── health_changed ──> Health UI
+                └─ died ────────────> Character controller
+```
+
+The component validates requests, changes its own state, and notifies interested objects. It does not know how a character's death animation works, whether a health bar exists, or where damage originated. A character can determine its own death response without changing the health implementation.
+
+### GDScript and encapsulation
+
+The underscore prefix in `_current_health` is a convention, not enforced private visibility. Types, methods, properties, naming, and tests communicate the contract, but other scripts must respect it.
+
+### Invariants
+
+An invariant is a condition that must remain true throughout an object's valid lifetime. In this example, current health must remain between zero and maximum health. Encapsulation centralizes the rules maintaining that condition.
+
+| System | Example invariant |
+| --- | --- |
+| Inventory | Item quantities cannot become negative. |
+| Equipment | A slot cannot contain an incompatible item. |
+| Turn-based combat | Only an eligible actor can act. |
+| Quest system | A nonrepeatable quest completes at most once. |
+| Card game | A card cannot occupy two exclusive zones at once. |
+
+Designing around invariants is often more valuable than starting with a named design pattern.
+
+## 1.7 — Coupling and cohesion
+
+### Coupling
+
+Coupling describes dependencies between pieces of software. Consider an enemy's death implementation:
+
+```gdscript
+func die() -> void:
+    get_node("/root/Main/UI/ScoreLabel").text = "100"
+    get_node("/root/Main/Player").experience += 25
+    queue_free()
+```
+
+The enemy assumes a particular hierarchy, UI implementation, player representation, and scoring policy. It is difficult to reuse in an independent test scene.
+
+```gdscript
+signal died(experience_reward: int)
+
+func die() -> void:
+    died.emit(25)
+    queue_free()
+```
+
+The surrounding game context can connect to the signal and decide how to award experience or update score. The snippet assumes death is invoked only once; repeated death requests should be prevented by the entity's lifecycle policy. In a more elaborate game, experience rewards might belong in configuration rather than the literal value here.
+
+Godot's [scene organization guidance][scenes] favors independent scenes and explicitly provided dependencies where practical.
+
+### Cohesion
+
+Cohesion describes how closely related the responsibilities inside an object are. A health component should implement health behavior. Footsteps, inventory capacity, quest progress, and pause menus have no compelling reason to live there.
+
+```text
+Tangled:                 Focused:
+Enemy -> UI internals    Enemy -> HealthComponent
+      -> Player XP      Session -> reward policy
+      -> quest rules     HUD -> score model
+```
+
+Aim for high cohesion and appropriately low coupling, not zero coupling. A movement controller depending on CharacterBody2D may be entirely appropriate. Removing useful dependencies can introduce unnecessary indirection.
+
+## 1.8 — Applying SOLID principles to Godot
+
+SOLID provides design heuristics, not a requirement to introduce an interface for every class.
+
+| Principle | Practical interpretation |
+| --- | --- |
+| Single Responsibility | Group behavior with coherent reasons to change. |
+| Open/Closed | Make new variants possible through configuration or interchangeable behavior when warranted. |
+| Liskov Substitution | Derived implementations honor their behavioral contract. |
+| Interface Segregation | Dependencies expose the functionality their consumers actually need. |
+| Dependency Inversion | High-level rules do not unnecessarily depend on low-level details. |
+
+### Single Responsibility Principle
+
+Input, movement, combat, inventory, dialogue, quest progression, and saving in one player script can become tangled. But acceleration, deceleration, and velocity management may naturally belong together in a movement controller. A responsibility is not the same as a method.
+
+### Open/Closed Principle
+
+```gdscript
+func attack(weapon_type: String) -> void:
+    match weapon_type:
+        "sword": perform_melee_attack()
+        "bow": spawn_arrow()
+        "staff": cast_spell()
+```
+
+This conceptual snippet may be sufficient for three fixed weapons. Dozens of independently varying behaviors might justify a polymorphic design:
+
+```gdscript title="attack_behavior.gd"
+class_name AttackBehavior
+extends Resource
+
+func execute(_user: Node2D) -> void:
+    push_error("AttackBehavior.execute() not implemented")
+```
+
+Individual subclasses implement melee, projectile, or spell behavior. A weapon controller invokes its configured behavior without a growing list of type checks. This is related to Strategy; the base method above is a conventional contract, not a compiler-enforced abstract method.
+
+### Liskov Substitution Principle
+
+If a movement contract expects a normalized direction and elapsed time, a derived implementation should not interpret that direction as an absolute position. Matching the method signature is insufficient; callers must be able to rely on the behavior promised by the contract.
+
+### Interface Segregation Principle
+
+A damage source does not need access to an enemy's AI controller. A focused damage receiver or HealthComponent is a more appropriate dependency. Godot provides typed references, inheritance, and duck typing; see [Godot interfaces][interfaces].
+
+### Dependency Inversion Principle
+
+```gdscript
+func resolve_attack(base_damage: float, target: HealthComponent) -> void:
+    target.take_damage(roundi(base_damage))
+```
+
+This example reduces dependence on a particular player or enemy scene. Strictly speaking it still depends on a concrete HealthComponent; it illustrates narrowing a dependency, not necessarily full dependency inversion. If combat rules must work independently of the engine-facing health implementation, introduce an appropriate stable contract or domain model and supply its implementation from the surrounding application. Do not add that abstraction merely because the principle exists.
+
+## 1.9 — Architectural boundaries and lifetimes
+
+Before asking whether something should be an Autoload, ask how long it should exist.
+
+```text
+Application lifetime
+├── Settings, platform services, persistence service
+└── Game session lifetime
+    ├── Party, quest progress, persistent world state
+    └── Level / encounter lifetime
+        ├── Spawners, local AI, encounter rules
+        └── Entity lifetime
+            ├── Health, movement, local behavior
+            └── Temporary effects
+```
+
+| Lifetime | Typical responsibility | Starting implementation |
+| --- | --- | --- |
+| Entity | Health, projectile lifetime, movement | Child Node or entity-owned object |
+| Level | Encounter objectives, spawning | Level-owned controller |
+| Session | Campaign, inventory, quests | Session model or persistent session node |
+| Application | Settings, platform integration | Application-owned service; possibly Autoload |
+
+A session survives level transitions but should reset for a new game. An encounter typically disappears with its level. An application service can survive both. A save service may have application lifetime even though the data it saves belongs to a session.
+
+Making encounter state global forces explicit cleanup at level transitions, new games, and loads. Keeping it under the encounter's lifetime often makes cleanup follow naturally from destruction. See [Autoloads versus regular nodes][autoload_tradeoffs] and [Singletons (Autoload)][autoload].
+
+:::tip
+Prefer the smallest lifetime that satisfies the requirements. Global accessibility and persistence are separate design decisions.
+:::
+
+## 1.10 — Architectural ownership versus scene-tree ownership
+
+The word ownership has several meanings in Godot.
+
+| Ownership concept | Meaning |
+| --- | --- |
+| Scene-tree parent | Hierarchical placement and child lifetime |
+| `Node.owner` | Scene ownership used when packing and editing scenes |
+| State ownership | Authority over particular data |
+| Reference ownership | Who retains a reference to an object |
+| Responsibility ownership | Who performs a particular operation |
+
+Consider a health bar displayed above a character:
+
+```text
+Character
+├── HealthComponent
+├── Sprite2D
+└── HealthBar
+```
+
+The character is the tree parent. HealthComponent owns the health state. HealthBar owns presentation of that state. The character coordinates the parts. The health bar's location in the scene does not make it authoritative over health.
+
+The engine's `Node.owner` property has a distinct serialization purpose; it is not a gameplay authority marker. See the [Node API][node] for the exact ownership rules.
+
+## 1.11 — A practical baseline architecture
+
+The following is a reasonable starting point for a moderately complex single-player game, not a mandatory template.
+
+```text
+Main                          (application composition root)
+├── GameSession               (active playthrough)
+│   ├── World                 (current physical gameplay entities)
+│   ├── SessionState          (persistent runtime information)
+│   └── GameplaySystems       (cross-entity coordination)
+└── UI                        (presentation and user intent)
+
+Optional application-wide Autoloads:
+    SettingsService
+    SaveService
+```
+
+Main assembles major subsystems. GameSession owns the active playthrough and survives replacement of World. SessionState is the authority for persistent gameplay information; GameplaySystems coordinates behavior that does not belong to a single entity. UI presents information and forwards user intent rather than independently implementing gameplay rules.
+
+This is a conceptual ownership diagram. SessionState could be a RefCounted object held by GameSession rather than a child Node. If Main itself is replaced during scene changes, its children are not automatically persistent; the session must live under a root that remains in the tree or be explicitly preserved.
+
+A small arcade game may need only a world, player, and HUD. A large RPG may have multiple simulation models, world subsystems, and entity registries. Begin with the responsibilities actually required.
+
+## 1.12 — Architectural decision-making reference
+
+Use this table when introducing a new capability.
+
+| Question | Consideration |
+| --- | --- |
+| What responsibility am I implementing? | Cohesion |
+| Does it need the scene tree? | Node versus RefCounted |
+| Does it need asset serialization or Inspector authoring? | Resource |
+| Is this information shared or instance-specific? | Configuration versus state |
+| Who is authoritative over it? | State ownership |
+| How long should it exist? | Lifecycle |
+| What does it depend on? | Coupling and injection |
+| Does behavior vary between implementations? | Strategy or polymorphism |
+| Do capabilities vary between entities? | Composition |
+| Does something need to react to an occurrence? | Observer and signals |
+| Does something need to request an operation? | Direct call or Command |
+| Does extra abstraction solve an actual problem? | Appropriate complexity |
+
+### Implementation selector
+
+```text
+Needs scene-tree facilities?
+  Yes -> Start with a Node or specialized Node subtype.
+  No  -> Needs editor-authored, serializable asset configuration?
+           Yes -> Start with Resource.
+           No  -> Needs independent mutable runtime state?
+                    Yes -> Start with RefCounted.
+                    No  -> Consider a static function or simple object.
+```
+
+Interchangeable behavior may warrant a shared contract with multiple implementations regardless of the chosen base class. If both physics participation and asset configuration are required, compose a Node with a Resource instead of treating the selection as exclusive.
+
+## 1.13 — Common architectural mistakes
+
+| Mistake | Better approach |
+| --- | --- |
+| Everything is a Node | Choose base classes by actual requirements. |
+| Everything is an Autoload | Scope systems by lifetime. |
+| Deep entity inheritance | Compose independently varying capabilities. |
+| Components discover every dependency | Supply stable dependencies explicitly. |
+| Signals for every interaction | Use direct requests and event notifications intentionally. |
+| Shared Resources hold unintended shared state | Separate definition and instance. |
+| Multiple authoritative copies of state | Establish an owner and derive other representations. |
+| UI implements gameplay rules | Separate presentation and rules. |
+| Every small operation is a component | Extract coherent responsibilities. |
+| Build a framework before gameplay | Complete a feature, then evolve its structure. |
+| Optimize hypothetical bottlenecks | Profile representative workloads first. |
+
+## 1.14 — Recommended foundational principles
+
+These conventions form the baseline for later chapters:
+
+1. Choose the simplest implementation that satisfies present requirements and preserves meaningful boundaries.
+2. Keep state with its mutation rules; expose deliberate operations rather than unrestricted writes.
+3. Separate shared definitions from independent runtime instances by default.
+4. Prefer composition for independently varying capabilities and inheritance for meaningful contracts.
+5. Keep dependencies visible and scope each system to an appropriate lifetime.
+6. Use direct calls for intentional requests and signals for notifications by default, not as absolute rules.
+7. Separate presentation from authoritative gameplay rules.
+8. Introduce additional abstraction in response to concrete change, testing, reuse, or performance pressures.
+
+Architecture should increase your ability to build games, not increase the prerequisites you believe must be satisfied before building one.
+
+## 1.15 — Practical exercise: the damageable entity sandbox
+
+**Objective:** Apply the principles from this chapter without constructing an elaborate framework.
+
+| Entity | Capabilities |
+| --- | --- |
+| Player | Movement, health |
+| Enemy | Health, automatic movement |
+| Destructible crate | Health, item drop on destruction |
+
+Use the same HealthComponent implementation for all three entities. Introduce a custom Resource describing base entity statistics while keeping runtime health independent. Decide how the definition supplies initial health; it should not become another authoritative copy of current health.
+
+**Constraints:** No global event bus, gameplay-manager Autoload, generic entity framework, save/load system, UI polish requirement, or inheritance hierarchy created merely to share health.
+
+**Acceptance criteria**
+
+- [ ] Player, enemy, and crate take damage independently.
+- [ ] Health remains within its valid bounds.
+- [ ] The health component can be tested in isolation after initialization.
+- [ ] Each entity determines its own response to death.
+- [ ] A fourth damageable entity can be added without modifying HealthComponent.
+- [ ] Changing shared base statistics does not accidentally mutate another entity's current health.
+
+<details>
+<summary>Review questions</summary>
+
+- Which object owns current health? Which owns base statistics?
+- Why is HealthComponent a Node in this implementation? Could a RefCounted health model work instead?
+- If a crate drops loot on death but a player triggers a game-over screen, where should each behavior live?
+- What concrete requirement would justify adding a combat system rather than continuing with direct damage requests?
+
+</details>
+
+## 1.16 — Chapter references
+
+### Official Godot documentation
+
+- [Godot's design philosophy][philosophy] — the engine's general architectural model.
+- [What are Godot classes?][classes] — applying object-oriented principles to engine objects.
+- [Scene organization][scenes] — independence and dependencies.
+- [When and how to avoid using nodes for everything][alternatives] — alternative object types.
+- [When to use scenes versus scripts][scene_scripts] — choosing a representation.
+- [Godot interfaces][interfaces] — accessing objects and defining practical contracts.
+- [Autoloads versus regular nodes][autoload_tradeoffs] and [Singletons (Autoload)][autoload] — global accessibility and lifetime.
+- [Resources][resources] and [Resource API][resource] — serialization, sharing, and duplication.
+- [Object][object], [RefCounted][refcounted], [Node][node], and [PackedScene][packedscene] — engine API details.
+
+### Game architecture literature
+
+- Robert Nystrom, [Game Programming Patterns][gpp] (2014), particularly [Component][component], [Flyweight][flyweight], [Observer][observer], and [Update Method][update].
+- GDQuest, [Design Patterns in Godot][gdquest] and [Dependency Injection][injection].
+- Erich Gamma, Richard Helm, Ralph Johnson, and John Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (Addison-Wesley, 1994).
+
+### Chapter checkpoint
+
+You should now be able to reason about object types, configuration and runtime state, ownership, coupling, composition, and lifetimes. Part 2 applies these foundations to concrete scene and component arrangements, including dependency injection, initialization order, and coordination.
+
+[philosophy]: https://docs.godotengine.org/en/stable/getting_started/introduction/godot_design_philosophy.html
+[classes]: https://docs.godotengine.org/en/stable/tutorials/best_practices/what_are_godot_classes.html
+[scenes]: https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html
+[alternatives]: https://docs.godotengine.org/en/stable/tutorials/best_practices/node_alternatives.html
+[scene_scripts]: https://docs.godotengine.org/en/stable/tutorials/best_practices/scenes_versus_scripts.html
+[interfaces]: https://docs.godotengine.org/en/stable/tutorials/best_practices/godot_interfaces.html
+[autoload_tradeoffs]: https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html
+[autoload]: https://docs.godotengine.org/en/stable/tutorials/scripting/singletons_autoload.html
+[resources]: https://docs.godotengine.org/en/stable/tutorials/scripting/resources.html
+[resource]: https://docs.godotengine.org/en/stable/classes/class_resource.html
+[object]: https://docs.godotengine.org/en/stable/classes/class_object.html
+[refcounted]: https://docs.godotengine.org/en/stable/classes/class_refcounted.html
+[node]: https://docs.godotengine.org/en/stable/classes/class_node.html
+[packedscene]: https://docs.godotengine.org/en/stable/classes/class_packedscene.html
+[gpp]: https://gameprogrammingpatterns.com/
+[component]: https://gameprogrammingpatterns.com/component.html
+[flyweight]: https://gameprogrammingpatterns.com/flyweight.html
+[observer]: https://gameprogrammingpatterns.com/observer.html
+[update]: https://gameprogrammingpatterns.com/update-method.html
+[gdquest]: https://www.gdquest.com/library/design_patterns_intro/
+[injection]: https://www.gdquest.com/library/glossary/dependency_injection/

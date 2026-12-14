@@ -8,13 +8,14 @@ export default defineConfig({
 	base: '/godot-architecture-guide',
 	integrations: [
 		starlight({
-			title: 'Sidebar',
+			title: 'Home',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/withastro/starlight' }],
 			sidebar: [
 				{
 					label: 'Volume I - Foundations',
 					items: [
 						{ slug: 'foundations/part-01' },
+						{ slug: 'foundations/part-02' },
 					],
 				},
 				{

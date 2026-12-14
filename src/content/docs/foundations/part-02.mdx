@@ -1,0 +1,983 @@
+---
+title: "Part 2 — Scene Architecture and Composition"
+description: "Design reusable Godot scenes and components, coordinate gameplay behavior, supply dependencies, and manage initialization and execution order."
+sidebar:
+  order: 2
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+**Volume I — Foundations · Review draft · Godot 4 / GDScript**
+
+Composition is more than splitting a large script into smaller scripts. A useful architecture establishes boundaries, makes dependencies explicit, assigns ownership of state, and determines how pieces cooperate. This chapter builds on [Part 1](../part-01/) and addresses how to assemble increasingly complex gameplay entities without building an unnecessary framework.
+
+By the end, you should be able to design reusable scenes, identify component boundaries, choose suitable base classes, inject dependencies, coordinate processing, and diagnose initialization problems.
+
+:::note[Example conventions]
+Examples use typed GDScript and primarily 2D single-player gameplay. Named classes in alternative examples are not intended to coexist under the same global class name. Code is illustrative and has not been executed in Godot. Architectural recommendations are heuristics, not engine requirements.
+:::
+
+## 2.1 — Understanding scenes as architectural boundaries
+
+A scene is a reusable arrangement of nodes. It can also serve as a boundary around a meaningful gameplay object. The surrounding game should not need to know every detail of how that object is constructed.
+
+```text
+Player (CharacterBody2D)
+├── CollisionShape2D
+├── Sprite2D
+├── Camera2D
+├── InputComponent
+├── MovementComponent
+└── HealthComponent
+```
+
+### 2.1.1 — The scene as a black box
+
+A trap can request damage through a player interface:
+
+```gdscript
+player.take_damage(25)
+```
+
+Compare this with reaching into the player's implementation:
+
+```gdscript
+player.get_node("Components/HealthComponent").current_health -= 25
+```
+
+The latter depends on the node path, the state representation and the absence of additional health rules. The former lets the player delegate to its health implementation without exposing these assumptions.
+
+```text
+External systems ── requests ──> Player public interface
+                 <─ events ────┘        │
+                                        ├─ Health
+                                        ├─ Movement
+                                        └─ Input / presentation
+```
+
+This is a lightweight application of Facade. It does not require hiding every component: a component can deliberately be part of the public contract when appropriate.
+
+### 2.1.2 — Scene independence
+
+Ask whether a scene could be instantiated beneath a different parent without rewriting it. An enemy that looks up `/root/Main/World/Player` assumes a particular application layout and target identity. An injected reference avoids those assumptions:
+
+```gdscript title="enemy.gd"
+class_name Enemy
+extends CharacterBody2D
+
+@export var target: Node2D
+
+func _physics_process(_delta: float) -> void:
+    if not is_instance_valid(target):
+        velocity = Vector2.ZERO
+        return
+    velocity = global_position.direction_to(target.global_position) * 100.0
+    move_and_slide()
+```
+
+The enemy still requires a target to chase. Independence does not mean isolation; it means controlling how dependencies are acquired, what they promise, and how long they remain valid. See Godot's [scene organization guidance](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html).
+
+## 2.2 — Scene composition, object composition and the Component pattern
+
+| Term | Meaning |
+| --- | --- |
+| Scene composition | Combining nodes and nested scenes |
+| Object composition | Holding or referencing other objects to assemble behavior |
+| Component pattern | Separating independently useful entity capabilities |
+| Entity-component system (ECS) | Associating entities with component data processed by systems |
+
+A Player with a child HealthComponent is scene composition. A Player holding `InventoryModel.new()` is object composition without a corresponding tree node. Both can implement the Component pattern.
+
+**Intent:** Separate domains of entity behavior so that capabilities can evolve and be reused without creating a subclass for every possible combination.
+
+```text
+Monolithic             Component-based             ECS (conceptual)
+Player.gd              Player                      Entity IDs
+  input                  ├─ Input                  Component data stores
+  movement               ├─ Movement                 position, velocity
+  health                 └─ Health                   health
+                                                   Systems process data
+```
+
+The Component pattern trades local implementation simplicity for more flexible assembly and more coordination. Nystrom's [Component chapter](https://gameprogrammingpatterns.com/component.html) discusses this trade-off. Godot's ordinary nodes and objects already support component-based entities. A data-oriented ECS is a separate architectural choice, not a prerequisite for composition.
+
+:::tip
+Do not build an ECS simply because you want reusable gameplay capabilities.
+:::
+
+## 2.3 — Identifying good component boundaries
+
+A component should represent a coherent capability, not merely an individual calculation. Acceleration, deceleration and velocity resolution often belong together because they jointly implement locomotion.
+
+### 2.3.1 — Reasons to extract a component
+
+| Pressure | Example |
+| --- | --- |
+| Reuse across unrelated entities | Health on players, enemies and crates |
+| Independently varying implementation | Human input versus AI intent |
+| Meaningful state and rules | Inventory or active effects |
+| Independent lifecycle | Temporary regeneration |
+| Optional capability | Equipment or interaction |
+| Independent testing | Damage calculation |
+
+These are reasons to consider extraction, not automatic requirements.
+
+### 2.3.2 — Reasons to keep functionality together
+
+If proposed components constantly exchange internal state, make no sense independently, merely forward calls, or anticipate speculative requirements, splitting them may make the design worse. A one-variable component is not necessarily wrong, but it needs a concrete purpose.
+
+### 2.3.3 — Comparing granularity
+
+| Monolithic | Focused | Fragmented |
+| --- | --- | --- |
+| One Player script handles input, movement, health and presentation | Input, movement, health and presentation have coherent boundaries | Separate objects for direction, acceleration, velocity, damage, healing and death detection |
+| Initially easy to inspect | Manageable coordination | Potentially excessive wiring |
+| Unrelated rules may become entangled | Responsibilities can vary independently | Closely related rules may become scattered |
+
+Keep behavior together until separation provides a concrete benefit. Script length alone is not a reliable measure of cohesion.
+
+## 2.4 — Choosing the type of component
+
+A component is an architectural role, not a Godot base class. Choose the implementation according to what the responsibility needs.
+
+### 2.4.1 — Node-based components
+
+Nodes are useful for tree lifecycle, engine callbacks, physics participation, child timers and editor-authored scene relationships.
+
+```gdscript title="hitbox_component.gd"
+class_name HitboxComponent
+extends Area2D
+
+@export var damage: int = 10
+```
+
+```text
+HitboxComponent (Area2D)
+└── CollisionShape2D
+```
+
+This is only the hitbox's configuration and physical representation; collision layers, detection and damage application must still be implemented. A RefCounted object cannot itself act as an Area2D.
+
+### 2.4.2 — Object-based components
+
+An inventory model needs neither a transform nor a frame callback:
+
+```gdscript title="inventory_model.gd"
+class_name InventoryModel
+extends RefCounted
+
+signal inventory_changed
+
+var _items: Dictionary = {}
+
+func add_item(item_id: StringName, quantity: int) -> void:
+    if quantity <= 0:
+        return
+    _items[item_id] = get_quantity(item_id) + quantity
+    inventory_changed.emit()
+
+func get_quantity(item_id: StringName) -> int:
+    return _items.get(item_id, 0)
+```
+
+A character can own its own instance using `var inventory := InventoryModel.new()`. This model can be tested independently of a scene. Capacity, item identity and removal rules are deliberately omitted.
+
+### 2.4.3 — Resource-based components
+
+Resources are useful for editor-authored configuration and interchangeable behavior:
+
+```gdscript title="damage_resistance.gd"
+class_name DamageResistance
+extends Resource
+
+@export_range(0.0, 1.0) var resistance: float = 0.0
+
+func modify_damage(amount: float) -> float:
+    return amount * (1.0 - clampf(resistance, 0.0, 1.0))
+```
+
+Multiple entities can share the same resistance definition when it is treated as read-only configuration. Independent mutable resistance state requires an appropriate instance or model.
+
+| Responsibility | Starting point |
+| --- | --- |
+| Hurtbox / sensor | Area2D or Area3D |
+| Movement policy | Node or ordinary object |
+| Inventory runtime model | RefCounted |
+| Damage resistance definition | Resource |
+| Health | Node or RefCounted |
+| Interaction requirement | Resource |
+| Stateless damage formula | Function or static method |
+
+See [When and how to avoid using nodes for everything](https://docs.godotengine.org/en/stable/tutorials/best_practices/node_alternatives.html).
+
+## 2.5 — Worked example: composing a character
+
+The character needs movement intent, physical movement, independent health and an entity-specific death response. Movement and health should be reusable by enemies.
+
+```text
+Player (CharacterBody2D)
+├── CollisionShape2D
+├── Sprite2D
+├── InputComponent (Node)
+├── MovementComponent (Node)
+└── HealthComponent (Node)
+```
+
+Create the four Input Map actions used below and assign the exported component references in the Inspector. For top-down movement, consider setting the CharacterBody2D motion mode to Floating. Configure the collision shape and visible representation separately.
+
+### Input component
+
+```gdscript title="player_input_component.gd"
+class_name PlayerInputComponent
+extends Node
+
+func get_movement_direction() -> Vector2:
+    return Input.get_vector(
+        "move_left", "move_right", "move_up", "move_down"
+    )
+```
+
+Input translates engine input into intent. It does not own velocity. Polling direction is reasonable for continuous movement; discrete actions may warrant different handling.
+
+### Movement component
+
+```gdscript title="movement_component.gd"
+class_name MovementComponent
+extends Node
+
+@export var max_speed: float = 200.0
+@export var acceleration: float = 1000.0
+
+func move(body: CharacterBody2D, direction: Vector2, delta: float) -> void:
+    var target_velocity := direction.limit_length() * max_speed
+    body.velocity = body.velocity.move_toward(
+        target_velocity, acceleration * delta
+    )
+    body.move_and_slide()
+```
+
+The body and intent are supplied for each operation. Speed is in pixels per second; acceleration is in pixels per second squared. The velocity adjustment uses delta, while `move_and_slide()` handles its own physics timestep. The component does not read keyboard input or look up its parent. Its Node implementation is convenient for per-scene Inspector tuning, not strictly required for the calculation.
+
+### Health component
+
+Reuse the complete HealthComponent from Part 1, Section 1.6. It initializes health in `_ready()`, provides `is_alive()`, `take_damage()`, `heal()` and `get_health()`, and emits `health_changed` and `died`. Each entity must have its own instance. Maximum health is assumed fixed during play in this example.
+
+### Player root
+
+```gdscript title="player.gd"
+class_name Player
+extends CharacterBody2D
+
+signal died
+
+@export var input_component: PlayerInputComponent
+@export var movement_component: MovementComponent
+@export var health_component: HealthComponent
+
+func _ready() -> void:
+    health_component.died.connect(_on_died)
+
+func _physics_process(delta: float) -> void:
+    if not health_component.is_alive():
+        return
+    var direction := input_component.get_movement_direction()
+    movement_component.move(self, direction, delta)
+
+func take_damage(amount: int) -> void:
+    health_component.take_damage(amount)
+
+func _on_died() -> void:
+    velocity = Vector2.ZERO
+    died.emit()
+```
+
+This minimal implementation assumes all references are correctly assigned. Section 2.14 discusses validating that contract. Death stops movement but does not remove collision or the player; those are separate gameplay decisions.
+
+### 2.5.1 — Cooperation during a physics update
+
+```text
+Player -> Health: is_alive()
+Player <- Health: true
+Player -> Input: get_movement_direction()
+Player <- Input: direction
+Player -> Movement: move(self, direction, delta)
+Movement -> CharacterBody2D: update velocity, move_and_slide()
+```
+
+| Question | Owner |
+| --- | --- |
+| What does the player intend? | InputComponent |
+| Is movement permitted? | Player |
+| How is movement performed? | MovementComponent |
+| Is the character alive? | HealthComponent |
+| What happens on death? | Player and surrounding game context |
+
+For example, four successive hits of 25 against an initially healthy 100 HP character result in 75, 50, 25 and 0 HP. Once dead, the root no longer requests movement. This demonstrates cooperation without transferring ownership of health to input or movement.
+
+### 2.5.2 — Reusing movement for enemies
+
+```gdscript title="enemy.gd"
+class_name Enemy
+extends CharacterBody2D
+
+@export var movement_component: MovementComponent
+@export var health_component: HealthComponent
+@export var target: Node2D
+
+func _ready() -> void:
+    health_component.died.connect(queue_free)
+
+func _physics_process(delta: float) -> void:
+    if not health_component.is_alive():
+        return
+    var direction := Vector2.ZERO
+    if is_instance_valid(target):
+        direction = global_position.direction_to(target.global_position)
+    movement_component.move(self, direction, delta)
+
+func take_damage(amount: int) -> void:
+    health_component.take_damage(amount)
+```
+
+The player and enemy share implementations, not mutable instances. They obtain movement intent differently and respond to death differently. This simple chase behavior does not implement pathfinding or arrival steering.
+
+### 2.5.3 — Architectural assessment
+
+Movement is independent of keyboard input; health is independent of death presentation; important operations have an explicit order. The movement component intentionally depends on CharacterBody2D. It is not a universal locomotion framework for rigid bodies, grid movement or 3D.
+
+:::tip
+Reusable within the intended domain is sufficient. Do not generalize an implementation solely to make it theoretically applicable everywhere.
+:::
+
+## 2.6 — The entity root as a coordinator
+
+Components implement capabilities. Entity roots coordinate those capabilities. If movement, combat, input and animation all independently decide how to react to death, the overall policy can become scattered and difficult to trace.
+
+```text
+                 Player (coordination policy)
+                   /    |    |    \\
+               Input Movement Combat Health
+                                  \\
+                              Presentation (also coordinated by Player)
+```
+
+### 2.6.1 — Appropriate responsibilities
+
+| Root responsibility | Delegate elsewhere |
+| --- | --- |
+| Establish dependencies and signals | Damage formulas |
+| Enforce entity-level policies | Inventory storage |
+| Coordinate lifecycle | Pathfinding implementation |
+| Expose a focused public interface | Global quest progress |
+
+An expanded death response might explicitly stop locomotion, disable combat, play a death animation and emit a notification. Those operations are hypothetical APIs, not methods already implemented by the worked example.
+
+This resembles Mediator: the root establishes cooperation without absorbing the detailed implementations.
+
+### 2.6.2 — Avoiding the God Object
+
+A coordinator becomes a problem when it maintains every component's state, implements their rules, or orchestrates unrelated systems. Introduce focused subsystem coordinators when complexity warrants them:
+
+```text
+Player
+├── InputComponent
+├── Locomotion
+│   ├── MovementComponent
+│   └── NavigationComponent
+├── Combat
+│   ├── AttackComponent
+│   ├── WeaponComponent
+│   └── TargetingComponent
+├── HealthComponent
+└── Presentation
+    ├── AnimationComponent
+    └── AudioComponent
+```
+
+Combat coordinates attacks, weapons and targeting; Player decides whether combat is allowed. This hierarchical composition is one way to scale without introducing a separate framework.
+
+### 2.6.3 — Direct component communication
+
+Not every interaction needs mediation. Regeneration exists specifically to restore health:
+
+```gdscript title="regeneration_component.gd"
+class_name RegenerationComponent
+extends Node
+
+@export var health: HealthComponent
+@export var amount: int = 5
+
+func regenerate() -> void:
+    health.heal(amount)
+```
+
+The dependency is intrinsic. Routing the healing through Player would add a forwarding operation unless Player actually needs to enforce a policy.
+
+| Relationship | Starting point |
+| --- | --- |
+| Regeneration requires health | Direct dependency |
+| Health bar displays health | Direct dependency and signal |
+| Death triggers loot drop | Entity coordination |
+| Status effects modify locomotion | Locomotion policy |
+| Death contributes to quest progress | External gameplay coordination |
+
+## 2.7 — Dependency injection in Godot
+
+**Intent:** Supply an object with what it needs instead of making it discover or construct the dependency itself.
+
+### 2.7.1 — Discovery versus injection
+
+```gdscript
+# Discovery: assumes a particular hierarchy.
+@onready var health: HealthComponent = get_parent().get_node("HealthComponent")
+
+# Injection: requires a suitable reference, not a particular location.
+@export var health: HealthComponent
+```
+
+Injection removes unnecessary structural assumptions, not the actual dependency on HealthComponent.
+
+### 2.7.2 — Five practical forms
+
+**Inspector injection:** Assign the exported HealthComponent reference in the scene editor. Useful for stable scene-authored relationships. Missing assignments must be validated.
+
+**Constructor injection:** Suitable for ordinary objects created programmatically.
+
+```gdscript title="inventory_model.gd (alternative)"
+class_name InventoryModel
+extends RefCounted
+
+var _capacity: int
+
+func _init(capacity: int) -> void:
+    _capacity = capacity
+```
+
+Create it with `InventoryModel.new(20)`. This is an alternative skeleton, not the inventory implementation from Section 2.4. Avoid mandatory constructor arguments on scripts that must be instantiated by ordinary PackedScene or Resource loading mechanisms.
+
+**Initialization-method injection:** Useful for runtime scene creation.
+
+```gdscript title="projectile.gd"
+class_name Projectile
+extends Area2D
+
+var _damage: int
+var _direction: Vector2
+
+func configure(damage: int, direction: Vector2) -> void:
+    _damage = damage
+    _direction = direction.normalized()
+```
+
+```gdscript
+var projectile := projectile_scene.instantiate() as Projectile
+projectile.configure(25, aim_direction)
+add_child(projectile)
+```
+
+Configure before tree entry when `_ready()` needs these values. This assumes the PackedScene has a Projectile root; production creation code should validate that contract.
+
+**Property injection:** `enemy.target = player` is useful for replaceable dependencies such as AI targets. Define behavior when the reference is missing or freed.
+
+**Method injection:** Supply operation-specific dependencies, as in `movement_component.move(self, direction, delta)`. The object need not retain the dependency afterward.
+
+| Method | Typical availability | Best fit |
+| --- | --- | --- |
+| Inspector | Before tree initialization | Authored scenes |
+| Constructor | Construction | Runtime objects |
+| Configure method | Explicit setup | Dynamically instantiated scenes |
+| Property | Assignment | Replaceable references |
+| Method argument | Operation duration | Operation-specific dependency |
+
+### 2.7.3 — Composition roots
+
+A composition root assembles objects and supplies their dependencies. Main may assemble application services, a session may assemble gameplay systems, a level may assign enemy targets, and Player may bind its internal components. Dependencies should be assembled at the boundary that understands their relationship. A dependency injection framework is not necessary.
+
+See Martin Fowler's [Dependency Injection article](https://martinfowler.com/articles/injection.html) for the general pattern.
+
+## 2.8 — Referencing nodes: practical guidelines
+
+### Direct paths and scene-unique names
+
+```gdscript
+@onready var sprite: Sprite2D = $Sprite2D
+@onready var health: HealthComponent = %HealthComponent
+```
+
+A root can know its own scene structure. Scene-unique names reduce sensitivity to internal hierarchy changes within the applicable scene ownership scope; they are not global IDs. The node must be marked as scene-unique in the editor or via its corresponding property.
+
+### Parent and exported references
+
+`get_parent() as CharacterBody2D` is reasonable if being a child of that body is part of the component's contract. An exported body reference is preferable when the component must work independently of its exact tree placement.
+
+### Groups and absolute paths
+
+```gdscript
+var target := get_tree().get_first_node_in_group("player")
+```
+
+Groups are useful for role-based discovery, including dynamic targets and broadcasts. A first-match lookup does not enforce uniqueness; handle absent or multiple candidates according to the game rules. Absolute paths such as `/root/Main/World/Player` usually bind reusable scenes to an unnecessary application layout.
+
+| Situation | Prefer |
+| --- | --- |
+| Root accesses its own child | Direct path |
+| Internal hierarchy may change | Scene-unique name |
+| Required reusable dependency | Injected reference |
+| Parent is part of the contract | Validated parent reference |
+| Dynamic discovery by role | Group or registry |
+| Application-wide service | Explicit reference or carefully scoped Autoload |
+
+See [Scene unique nodes](https://docs.godotengine.org/en/stable/tutorials/scripting/scene_unique_nodes.html) and [Groups](https://docs.godotengine.org/en/stable/tutorials/scripting/groups.html).
+
+## 2.9 — Communication within composed entities
+
+### 2.9.1 — Commands versus notifications
+
+`health.take_damage(25)` requests an operation from an identified authority. `health_changed.emit(current, maximum)` announces a resulting state change. Direct calls are generally appropriate for requests and signals for notifications. This distinction is a design heuristic: UI input signals can legitimately represent intent.
+
+### 2.9.2 — Connecting a health bar
+
+```gdscript title="character_health_bar.gd"
+class_name CharacterHealthBar
+extends ProgressBar
+
+@export var health: HealthComponent
+
+func _ready() -> void:
+    health.health_changed.connect(_on_health_changed)
+    _on_health_changed(health.get_health(), health.max_health)
+
+func _on_health_changed(current: int, maximum: int) -> void:
+    max_value = maximum
+    value = current
+```
+
+The bar knows its model; the model does not know its bar. The initial read is essential because a signal is not a historical record. This example assumes health initialization has already happened, which is not automatically guaranteed between arbitrary siblings.
+
+### 2.9.3 — Signal forwarding
+
+A Player can forward its health component's `died` notification through its own signal. External systems then subscribe to Player rather than navigating internal paths. Forward selectively: exposing a focused health model directly to a HUD can be simpler than duplicating every method and signal on the root.
+
+### 2.9.4 — Synchronous and deferred notification
+
+Ordinary signal connections invoke handlers during emission. An observer can therefore call back into the source before the original operation returns, creating reentrancy. Establish valid state before emitting, avoid relying on observer order, and define a policy for recursive mutations.
+
+```gdscript
+health.health_changed.connect(_on_health_changed, CONNECT_DEFERRED)
+```
+
+A deferred connection schedules the receiver for later execution. It is not a separate thread or a guarantee of execution on the next physics tick. A receiver querying live state may see a newer value than the event payload. Use explicit queues when ordering and delivery boundaries are gameplay requirements. Part 3 will explore these issues in depth.
+
+## 2.10 — Node lifecycle and initialization order
+
+### 2.10.1 — Initialization sequence
+
+For a newly instantiated subtree with three direct children, tree-entry callbacks run parent-first and ready callbacks run child-first:
+
+```text
+Player._enter_tree()
+  HealthComponent._enter_tree()
+  MovementComponent._enter_tree()
+  HealthBar._enter_tree()
+  HealthComponent._ready()
+  MovementComponent._ready()
+  HealthBar._ready()
+Player._ready()
+```
+
+This illustrates ordinary synchronous callbacks in the displayed sibling order. Nested subtrees introduce their own traversal, and an awaited operation inside a child `_ready()` need not be complete when the parent's `_ready()` runs. See the [Node API](https://docs.godotengine.org/en/stable/classes/class_node.html).
+
+### 2.10.2 — The sibling initialization problem
+
+HealthComponent sets current health in `_ready()`. The HealthBar from Section 2.9 reads it in its own `_ready()`. If the bar runs first, its initial display can be incorrect because the health component has not yet initialized and does not emit an initialization notification.
+
+| Arrangement | Initial display with the earlier implementation |
+| --- | --- |
+| Health initializes first | 100 / 100 |
+| Bar reads first | 0 / 100 until another notification |
+| Root binds after both initialize | 100 / 100 regardless of sibling order |
+
+### 2.10.3 — Explicit integration
+
+Separate local initialization from cross-component binding. Replace the earlier bar implementation with this version:
+
+```gdscript title="character_health_bar.gd"
+class_name CharacterHealthBar
+extends ProgressBar
+
+var _health: HealthComponent
+
+func bind_health(health: HealthComponent) -> void:
+    if is_instance_valid(_health):
+        if _health.health_changed.is_connected(_on_health_changed):
+            _health.health_changed.disconnect(_on_health_changed)
+    _health = health
+    if not is_instance_valid(_health):
+        value = 0
+        return
+    _health.health_changed.connect(_on_health_changed)
+    _on_health_changed(_health.get_health(), _health.max_health)
+
+func _on_health_changed(current: int, maximum: int) -> void:
+    max_value = maximum
+    value = current
+```
+
+Add a HealthBar child and an exported `health_bar: CharacterHealthBar` reference to Player. Extend its existing `_ready()` without removing its death connection:
+
+```gdscript
+func _ready() -> void:
+    health_component.died.connect(_on_died)
+    health_bar.bind_health(health_component)
+```
+
+This works because both child components have completed synchronous ready initialization. The binding also synchronizes current state and disconnects the previous source when rebinding.
+
+| Stage | Purpose |
+| --- | --- |
+| Construction | Create objects and assign configuration |
+| Local initialization | Establish valid internal state |
+| Integration | Connect and synchronize relationships |
+
+### 2.10.4 — Dynamic scene creation
+
+```gdscript
+const ENEMY_SCENE := preload("res://enemy/enemy.tscn")
+
+func spawn_enemy(target: Node2D) -> void:
+    var enemy := ENEMY_SCENE.instantiate() as Enemy
+    enemy.target = target
+    add_child(enemy)
+```
+
+Adjust the scene path to the actual project. Instantiation, configuration, and tree entry occur in that order. `@onready` references are not yet initialized immediately after instantiation; a pre-tree configuration method must not assume that they are.
+
+### 2.10.5 — Reuse and reparenting
+
+Removing a node from the tree does not free it. `_ready()` normally runs only once per instance; `request_ready()` requests another ready callback on the next entry and does not automatically apply to descendants. Reusable entities often need explicit activation, deactivation and reset methods instead. A pool may need to reset collisions, timers, effects, subscriptions and movement in addition to visibility. Hiding a node alone does not disable physics or processing.
+
+## 2.11 — Coordinating processing and execution order
+
+Three approaches can coexist:
+
+| Approach | Example | Use when |
+| --- | --- | --- |
+| Autonomous | Regeneration processes its own timer | Behavior is sufficiently independent |
+| Orchestrated | Player calls input, movement then animation | Later operations depend on earlier results |
+| System-driven | Encounter resolves a turn | Simulation progression needs explicit control |
+
+```gdscript
+func _physics_process(delta: float) -> void:
+    var direction := input_component.get_movement_direction()
+    movement_component.move(self, direction, delta)
+    animation_component.update_from_velocity(velocity)
+```
+
+The animation method is illustrative. The important property is that the order is visible in one place. A turn-based system might instead call `resolve_turn()` on actors and then evaluate the encounter outcome.
+
+### 2.11.1 — Process priorities
+
+Godot's Node API provides `process_priority` and, in current Godot 4 versions, `process_physics_priority`. Lower values run first in the respective processing context. Check the API for the installed minor version. Priorities are useful for integrating independent callbacks, but a chain of numeric priorities for input, movement, collision and animation can conceal an important gameplay rule. Explicit orchestration is often easier to trace.
+
+### 2.11.2 — Preventing competing state writers
+
+If MovementComponent, DashComponent and KnockbackComponent independently write `body.velocity`, one can overwrite another or cause repeated movement within a physics tick. Instead, define a locomotion authority that resolves intent and modifiers.
+
+```text
+Movement intent ──┐
+Dash request ─────┼──> Locomotion policy ──> velocity / move_and_slide()
+Knockback ────────┘
+```
+
+For instance, an explicit policy might give knockback precedence over dash, and dash precedence over ordinary movement. Another game might combine knockback and input. Neither policy is universal. The important thing is to choose and implement it deliberately rather than letting tree order determine gameplay.
+
+## 2.12 — Scene inheritance versus scene composition
+
+Script inheritance uses `extends`; scene inheritance derives a scene from another PackedScene and permits supported overrides and additions. They are distinct tools.
+
+### Stable scene families
+
+```text
+base_guard.tscn
+├── CollisionShape2D
+├── Sprite2D
+├── NavigationAgent2D
+├── HealthComponent
+└── CombatComponent
+
+Derived scenes: city_guard, royal_guard, prison_guard
+```
+
+A shared stable structure can justify scene inheritance. Deep inheritance chains such as character, enemy, humanoid, ranged humanoid, mage and elite mage make upstream changes harder to assess. Composition or configuration can often express those independently varying capabilities more clearly.
+
+| Requirement | Starting point |
+| --- | --- |
+| Same implementation, different speed and health | Resource configuration |
+| Stable shared guard hierarchy with extra nodes | Scene inheritance |
+| Ground and flying enemies with health | Composition |
+| Interchangeable attack algorithms | Strategy objects / Resources |
+| Different physics implementations | Separate scenes sharing applicable pieces |
+
+These approaches complement one another. An inherited scene can include composed components configured with Resources.
+
+## 2.13 — Choosing where functionality should live
+
+Consider poison: it is a feature spanning several responsibilities rather than necessarily one script.
+
+| Responsibility | Potential owner |
+| --- | --- |
+| Damage and duration definition | PoisonEffect Resource |
+| Remaining duration | Active effect instance |
+| Tracking and ticking active effects | StatusEffectComponent |
+| Applying health mutations | HealthComponent |
+| Determining whether an attack applies poison | Attack behavior |
+| Particles and status indicators | Presentation / UI |
+
+```text
+Attack -> StatusEffectComponent -> Active poison instance
+                   |
+                   └── damage request -> HealthComponent
+                   |                             |
+                   v                             v
+             Effect presentation              Health UI
+```
+
+This keeps health independent of the growing list of effects that can influence it. A single poison mechanic might initially need only a timer and a health reference; a general effect system becomes justified as more effects share rules for duration, stacking and removal.
+
+Use entity-owned objects for entity state, components for reusable capabilities, Resources or strategies for interchangeable rules, coordinators for related behavior, gameplay systems for cross-entity rules, session state for playthrough persistence, and application services for application-wide concerns. These are starting points, not rigid categories.
+
+## 2.14 — Making components configurable and difficult to misuse
+
+### Typed exports and editor warnings
+
+A typed `@export var health: HealthComponent` communicates a more focused contract than `@export var health: Node`. For frequently reused components, configuration warnings can surface missing references directly in the editor.
+
+```gdscript title="regeneration_component.gd (configuration example)"
+@tool
+class_name RegenerationComponent
+extends Node
+
+@export var health: HealthComponent:
+    set(value):
+        health = value
+        update_configuration_warnings()
+
+@export var healing_amount: int = 5:
+    set(value):
+        healing_amount = value
+        update_configuration_warnings()
+
+func _get_configuration_warnings() -> PackedStringArray:
+    var warnings := PackedStringArray()
+    if health == null:
+        warnings.append("Assign a HealthComponent.")
+    if healing_amount <= 0:
+        warnings.append("Healing amount must be positive.")
+    return warnings
+```
+
+This illustrates editor validation, not a complete regeneration implementation. Tool scripts run in the editor; guard gameplay callbacks with `Engine.is_editor_hint()` where needed.
+
+### Runtime validation
+
+Editor warnings cannot prevent invalid runtime configuration. An autonomous component can report an error and disable its processing when a mandatory reference is absent:
+
+```gdscript
+func _ready() -> void:
+    if Engine.is_editor_hint():
+        return
+    if not is_instance_valid(health):
+        push_error("Regeneration requires a HealthComponent.")
+        set_process(false)
+```
+
+This only disables `_process()`, not timers, physics callbacks, or direct calls. Validate those paths if they exist. Assertions are useful for developer errors, but are not evaluated in release builds.
+
+### Component contracts
+
+| Contract field | Regeneration example |
+| --- | --- |
+| Responsibility | Periodically restore health |
+| Dependency | Valid HealthComponent |
+| Configuration | Positive healing amount and interval |
+| State | Time until next tick |
+| Side effects | Calls health.heal() |
+| Lifecycle | Active while enabled |
+| Non-responsibilities | Does not own health, revive entities or implement particles |
+
+Not every component needs a formal document; types, names, comments and tests can communicate the same facts. See [Running code in the editor](https://docs.godotengine.org/en/stable/tutorials/plugins/running_code_in_the_editor.html).
+
+## 2.15 — Organizing scenes and component files
+
+Grouping all files by type can work for small games, but feature-oriented organization keeps related scenes, scripts and assets close together.
+
+```text
+res://
+├── actors/
+│   ├── player/
+│   │   ├── player.tscn
+│   │   ├── player.gd
+│   │   └── player_input_component.gd
+│   └── enemies/guard/
+├── components/
+│   ├── health/health_component.gd
+│   ├── movement/movement_component.gd
+│   └── hitbox/
+├── gameplay/
+│   ├── combat/
+│   ├── inventory/
+│   └── interaction/
+├── levels/
+├── ui/
+└── tests/
+```
+
+Keep player-specific behavior beside Player until actual reuse justifies promoting it to shared code. Filesystem organization should reflect existing boundaries rather than hypothetical future libraries. Godot does not require one project structure; see [Project organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/project_organization.html). Part 9 will explore application-level organization.
+
+## 2.16 — When components become counterproductive
+
+A simple projectile may only need a small script:
+
+```gdscript
+extends Area2D
+
+@export var speed: float = 500.0
+@export var damage: int = 10
+
+func _physics_process(delta: float) -> void:
+    position += transform.x * speed * delta
+```
+
+This illustrates simple local-axis movement, not complete projectile collision or lifetime handling. Splitting direction, speed and movement into independent nodes provides little benefit if those properties always participate in the same behavior.
+
+Warning signs include scripts that mostly forward calls, changes that touch many tiny files, components that only work in one combination, difficult initialization graphs, and generic interfaces with hypothetical implementations.
+
+### Incremental extraction strategy
+
+1. Implement the working feature directly.
+2. Identify actual pressure: duplication, conflicting rules, difficult testing or independent variation.
+3. Define the new boundary and its state, behavior and dependencies.
+4. Extract it while preserving behavior.
+5. Verify that the result is easier to change, understand or reuse.
+
+## 2.17 — Case study: evolving a player entity
+
+| Stage | Architectural pressure | Resulting decision |
+| --- | --- | --- |
+| 1. Basic movement | No meaningful independent behavior yet | Keep movement in Player |
+| 2. Damage and enemies | Shared health rules | Extract HealthComponent |
+| 3. AI movement | Different intent sources share locomotion | Separate input/AI intent from movement |
+| 4. Dash, knockback, attacks | Competing updates and coordinated rules | Introduce focused locomotion and combat policies |
+| 5. Inventory, equipment and UI | Persistent state and multiple observers | Introduce focused models, configuration Resources and binding |
+
+Stage 5 is not superior to Stage 1 for a game with Stage 1 requirements. Designing for extensibility means retaining understandable boundaries and making changes possible, not implementing every future variation now.
+
+## 2.18 — Component architecture decision reference
+
+| Question | Suggested starting point |
+| --- | --- |
+| Is the behavior coherent and independently useful? | Consider extracting a component |
+| Does it need engine callbacks, physics or tree lifecycle? | Node |
+| Does it need reusable authored configuration? | Resource |
+| Does it own independent non-tree runtime state? | RefCounted |
+| Is it a stateless calculation? | Function or static method |
+| Does it simply coordinate existing capabilities? | Root or subsystem coordinator |
+| Does it affect multiple independent entities? | Gameplay system |
+| Is the boundary artificial? | Keep the behavior together |
+
+| Communication need | Starting point |
+| --- | --- |
+| Request an operation | Direct call |
+| Announce a fact | Signal |
+| Read current state | Query method or property |
+| Supply required dependency | Inspector or explicit injection |
+| Discover dynamic entities | Group or registry |
+| Resolve competing behaviors | Coordinating policy |
+| Control important ordering | Explicit orchestration |
+
+## 2.19 — Practical exercises
+
+### Exercise A — Reusable character components
+
+Build a player, chasing enemy and destructible crate. Use the same health implementation across all three and movement implementation for both characters. Give each entity its own death response. Do not add an ECS or global manager.
+
+Acceptance criteria:
+
+- Each entity maintains independent health.
+- Player and enemy use the same movement script with different intent sources.
+- The crate does not need movement or input components.
+- Death responses differ without modifying HealthComponent.
+- References are explicit and reusable scenes do not assume `/root/Main` paths.
+- A fourth damageable entity can be added without changing existing health rules.
+
+### Exercise B — Initialization and dependency experiment
+
+Use the initial HealthBar from Section 2.9, reorder it relative to HealthComponent, and observe the first displayed value. Then implement root-controlled binding from Section 2.10.
+
+Acceptance criteria: reproduce the initialization problem; explain why it occurs; make the first display correct regardless of sibling order; verify that later damage updates the bar.
+
+### Exercise C — Competing movement capabilities
+
+Add ordinary movement, dash and knockback to a character. Initially allow each to write velocity independently. Observe conflicts, then establish one locomotion policy that resolves them. Avoid introducing a general ability framework.
+
+Acceptance criteria: reproduce an overwrite conflict; describe intended precedence; implement one identifiable movement authority; move the body once per intended physics update; verify behavior during competing requests.
+
+<details>
+<summary>Reflection questions</summary>
+
+- Which responsibilities are genuinely independent?
+- Which dependencies are intrinsic and which are accidental?
+- Who owns each important piece of state?
+- Could a component be removed or replaced without unrelated changes?
+- Did extraction improve or obscure the flow of execution?
+- What new requirement would justify changing the design?
+
+</details>
+
+## 2.20 — Chapter summary
+
+| Principle | Practical implication |
+| --- | --- |
+| Scenes establish boundaries | Avoid unnecessary knowledge of internals |
+| Components represent coherent capabilities | Avoid arbitrary fragmentation |
+| Composition is not limited to Nodes | Use Resources and RefCounted where appropriate |
+| Roots coordinate | Delegate detailed rules and state |
+| Dependencies should be intentional | Inject references when structural knowledge is unnecessary |
+| Direct dependencies can be legitimate | Avoid unnecessary mediation |
+| Initialization matters | Separate local setup and cross-component integration |
+| Execution order matters | Orchestrate important sequences explicitly |
+| State needs an authority | Resolve competing writes deliberately |
+| Inheritance complements composition | Use stable specialization where meaningful |
+| Components should be configurable | Use types, validation and editor tooling |
+| Architecture evolves | Extract in response to concrete pressure |
+
+Component architecture does not eliminate complexity. It gives you ways to organize complexity that already exists.
+
+## 2.21 — Chapter references
+
+### Official Godot documentation
+
+- [Scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html)
+- [Nodes and scenes](https://docs.godotengine.org/en/stable/getting_started/step_by_step/nodes_and_scenes.html)
+- [When to use scenes versus scripts](https://docs.godotengine.org/en/stable/tutorials/best_practices/scenes_versus_scripts.html)
+- [Node alternatives](https://docs.godotengine.org/en/stable/tutorials/best_practices/node_alternatives.html)
+- [Node API](https://docs.godotengine.org/en/stable/classes/class_node.html) — lifecycle, processing, ownership and configuration warnings.
+- [SceneTree API](https://docs.godotengine.org/en/stable/classes/class_scenetree.html)
+- [Scene unique nodes](https://docs.godotengine.org/en/stable/tutorials/scripting/scene_unique_nodes.html)
+- [GDScript exported properties](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_exports.html)
+- [Running code in the editor](https://docs.godotengine.org/en/stable/tutorials/plugins/running_code_in_the_editor.html)
+- [Project organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/project_organization.html)
+- [Object API](https://docs.godotengine.org/en/stable/classes/class_object.html) — signal connection flags and deferred calls.
+- [CharacterBody2D API](https://docs.godotengine.org/en/stable/classes/class_characterbody2d.html)
+
+### Game architecture literature
+
+- Robert Nystrom — [Component](https://gameprogrammingpatterns.com/component.html), [Update Method](https://gameprogrammingpatterns.com/update-method.html), [Command](https://gameprogrammingpatterns.com/command.html), and [Observer](https://gameprogrammingpatterns.com/observer.html).
+- GDQuest — [Design Patterns in Godot](https://www.gdquest.com/library/design_patterns_intro/).
+- Martin Fowler — [Inversion of Control Containers and the Dependency Injection Pattern](https://martinfowler.com/articles/injection.html).
+- Gamma, Helm, Johnson and Vlissides — *Design Patterns: Elements of Reusable Object-Oriented Software* (1994), particularly Composite, Mediator, Facade and Strategy.
+
+### Chapter checkpoint
+
+You should now be able to explain why a component exists, what it owns, how it receives its dependencies, when it initializes and who coordinates its execution. Part 3 will examine communication across those boundaries in greater depth, including signals, event buses, queues, mediators and service access.
