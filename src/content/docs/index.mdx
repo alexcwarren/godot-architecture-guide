@@ -1,40 +1,1311 @@
 ---
-title: Welcome to Starlight
-description: Get started building your docs site with Starlight.
+title: Godot 4 Architecture Guide
+description: A comprehensive guide on Godot 4 architecture.
 template: splash # Remove or comment out this line to display the site sidebar on this page.
 hero:
-  tagline: Congrats on setting up a new Starlight project!
-  image:
-    file: ../../assets/houston.webp
-  actions:
-    - text: Example Guide
-      link: /guides/example/
-      icon: right-arrow
-    - text: Read the Starlight docs
-      link: https://starlight.astro.build
-      icon: external
-      variant: minimal
+  tagline: A comprehensive guide on Godot 4 architecture.
+#  image:
+#    file: ../../assets/houston.webp
+#  actions:
+#    - text: Read the Guide
+#      link: /godot-architecture-guide/src/content/docs/guides/example/
+#     icon: right-arrow
+3   - text: Read the Starlight docs
+#     link: https://starlight.astro.build
+#      icon: external
+#      variant: minimal
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+# **Part 1 — Thinking Architecturally in Godot**
 
-## Next steps
+**Volume I: Foundations**
 
-<CardGrid stagger>
-	<Card title="Update content" icon="pencil">
-		Edit `src/content/docs/index.mdx` to see this page change.
-	</Card>
-	<Card title="Change page layout" icon="document">
-		Delete `template: splash` in `src/content/docs/index.mdx` to display a
-		sidebar on this page.
-	</Card>
-	<Card title="Add new content" icon="add-document">
-		Add Markdown or MDX files to `src/content/docs` to create new pages.
-	</Card>
-	<Card title="Configure your site" icon="setting">
-		Edit your `sidebar` and other config in `astro.config.mjs`.
-	</Card>
-	<Card title="Read the docs" icon="open-book">
-		Learn more in [the Starlight Docs](https://starlight.astro.build/).
-	</Card>
-</CardGrid>
+The purpose of this part is to establish a mental model for making architectural decisions in Godot. Later chapters will assume familiarity with these principles.
+
+## **1.1 — What makes good game architecture?**
+
+Architecture is the organization of responsibilities, dependencies, data and behavior within an application.
+
+Good architecture makes implementing the next feature easier without making the existing features unnecessarily complicated.
+
+Consider the evolution of a hypothetical action RPG.
+
+| Development stage | Requirements |
+| --- | --- |
+| Prototype | Player movement and attacks |
+| Early development | Enemies, health and damage |
+| Expanded gameplay | Weapons, armor and equipment |
+| Advanced gameplay | Resistances, buffs and status effects |
+| Production | Saving, loading, AI, UI and content creation |
+
+An architecture designed exclusively around the prototype may become difficult to extend. Conversely, an architecture designed around every conceivable future requirement may prevent the prototype from ever being completed.
+
+The objective is to find a sustainable middle ground.
+
+Conceptual illustration of architectural trade-offs, not measured performance data.
+
+Good game architecture should strive for the following properties:
+
+| Property | Meaning |
+| --- | --- |
+| Maintainability | Existing functionality is understandable and modifiable. |
+| Extensibility | New features do not require rewriting unrelated systems. |
+| Reusability | Functionality can be applied in multiple contexts. |
+| Testability | Important behavior can be verified independently. |
+| Predictability | State changes and their consequences can be traced. |
+| Composability | Smaller pieces can be assembled into larger systems. |
+| Performance | Runtime costs remain appropriate to the game's requirements. |
+| Authorability | New game content can be created efficiently. |
+
+The last property is particularly important in game development.
+
+A combat architecture is not necessarily good merely because its code is elegant. It should also make creating a new weapon, enemy, ability or status effect reasonably straightforward.
+
+**Scalability in games includes scaling content production, not just scaling code.**
+
+## **1.2 — Godot's architectural model**
+
+Godot provides a hybrid model combining object-oriented programming, hierarchical scene composition, event-driven communication and configurable data objects.
+
+It is not a conventional entity-component-system engine, nor does it require applications to follow a particular enterprise software architecture. Its official design philosophy emphasizes flexible organization through scenes and nodes.
+
+Godot Engine (stable) documentation in English
+
+### **The fundamental building blocks**
+
+Understanding these building blocks is more valuable than immediately memorizing dozens of design patterns.
+
+| Building block | Architectural purpose |
+| --- | --- |
+| Object | Fundamental object functionality |
+| RefCounted | Lightweight logic and runtime data |
+| Resource | Serializable, configurable and potentially shared objects |
+| Node | Behavior participating in the scene tree |
+| PackedScene | Instantiable scene definition |
+| Signal | Notification of an occurrence |
+| Group | Categorization and discovery of nodes |
+| Autoload | Application-wide object availability |
+
+These are the tools from which most Godot architectures can be constructed.
+
+### **How established patterns relate to Godot**
+
+| Traditional pattern | Godot equivalent or implementation |
+| --- | --- |
+| Observer | Signals |
+| Component | Node composition or composed objects |
+| Singleton | Autoload, by convention |
+| Prototype | PackedScene instantiation or Resource duplication |
+| Flyweight | Shared Resources |
+| Composite | Scene tree and nested scenes |
+| Factory | PackedScene plus creation logic |
+| Strategy | Polymorphic Resources or RefCounted objects |
+| State | Enums, state objects or state nodes |
+| Command | Callable or dedicated command objects |
+| Update Method | _process() and _physics_process() |
+| Service Locator | Autoload-based registry |
+| Mediator | Coordinating node or controller |
+
+These are approximations, not exact equivalences. For example, an Autoload provides globally accessible functionality but does not enforce the strict single-instance guarantee of the traditional Singleton pattern.
+
+## **1.3 — Choosing between Node, Resource and RefCounted**
+
+One of the most consequential architectural decisions in Godot is choosing the appropriate base class for your functionality.
+
+A common mistake is to make everything a Node simply because the engine revolves around nodes.
+
+Godot's official documentation explicitly discusses alternatives to nodes, including the advantages of reference-counted objects and Inspector-compatible Resources.
+
+Godot Engine (stable) documentation in English
+
+### **Node**
+
+A Node is appropriate when an object needs to participate in the scene tree or use functionality that depends on it.
+
+Typical examples include:
+
+- Characters and enemies
+
+- Movement controllers
+
+- Hitboxes and hurtboxes
+
+- Cameras
+
+- Timers
+
+- UI controllers
+
+- Level controllers
+
+- Gameplay components that require processing or tree lifecycle callbacks
+
+```
+class_name LifetimeComponent
+extends Node
+
+@export var duration: float = 3.0
+
+var elapsed: float = 0.0
+
+func _process(delta: float) -> void:
+    elapsed += delta
+
+    if elapsed >= duration:
+        get_parent().queue_free()
+```
+
+Here, using a Node is justified because the component receives frame updates and acts upon its scene-tree parent.
+
+There is nevertheless a trade-off: this implementation assumes that its parent is the object it should destroy. That is a dependency contract which must be understood when reusing the component.
+
+An alternative would be to emit an `expired` signal and allow the parent to determine the appropriate response.
+
+### **RefCounted**
+
+A `RefCounted` object is appropriate for runtime information or logic that does not need to exist in the scene tree.
+
+Examples include combat calculations, inventory models, dialogue evaluation, card-game rules, runtime quest records and command objects.
+
+```
+class_name DamageCalculator
+extends RefCounted
+
+func calculate(
+    base_damage: float,
+    armor: float
+) -> float:
+    var mitigation: float = maxf(armor, 0.0)
+    return base_damage * 100.0 / (100.0 + mitigation)
+```
+
+Usage:
+
+```
+var calculator := DamageCalculator.new()
+
+var damage := calculator.calculate(25.0, 10.0)
+```
+
+There is no reason for this calculator to occupy a place in the scene tree.
+
+In fact, because this particular example holds no instance state, a static method could be even simpler.
+
+```
+class_name DamageCalculator
+extends RefCounted
+
+static func calculate(
+    base_damage: float,
+    armor: float
+) -> float:
+    return base_damage * 100.0 / (100.0 + maxf(armor, 0.0))
+```
+
+This illustrates an important distinction: choosing the correct base class does not eliminate the need to evaluate whether an object instance is useful in the first place.
+
+### **Resource**
+
+A Resource is particularly useful when functionality or information needs to be configurable through Godot's editor, serialized, loaded or shared.
+
+```
+class_name WeaponDefinition
+extends Resource
+
+@export var display_name: String
+@export var base_damage: float = 10.0
+@export var attack_interval: float = 0.5
+@export var icon: Texture2D
+@export var projectile_scene: PackedScene
+```
+
+A designer can create multiple `.tres` files using this definition without writing additional scripts.
+
+**weapon****\_****definition.gd**
+
+Shared Resource schema
+
+iron\_sword
+
+.tres
+
+Damage
+
+**15**
+
+Interval
+
+**0.8 s**
+
+dagger
+
+.tres
+
+Damage
+
+**8**
+
+Interval
+
+**0.3 s**
+
+warhammer
+
+.tres
+
+Damage
+
+**35**
+
+Interval
+
+**1.6 s**
+
+Resources can also contain methods and polymorphic behavior. They are not limited to passive data containers.
+
+A Resource representing an effect, for example, might implement an `apply()` method. Different subclasses could apply healing, damage or changes to game state.
+
+This is a powerful approach that will receive substantial coverage in Parts 4 and 5.
+
+### **Object**
+
+Directly extending `Object` is relatively uncommon in ordinary gameplay development.
+
+Unlike RefCounted, its lifetime is not automatically managed through reference counting. It normally requires explicit cleanup.
+
+Use it when you deliberately need that lifetime model or an engine integration requires it. Otherwise, prefer RefCounted for lightweight custom classes.
+
+### **Decision tree**
+
+This is a starting heuristic, not an exhaustive classification system.
+
+### **Comparative reference**
+
+| Capability | Node | Resource | RefCounted |
+| --- | --- | --- | --- |
+| Can exist in scene tree | Yes | No | No |
+| Automatic frame callbacks in tree | Yes | No | No |
+| Reference-counted lifetime | No | Yes | Yes |
+| Signals | Yes | Yes | Yes |
+| Custom methods | Yes | Yes | Yes |
+| Standard .tres serialization | No | Yes | No |
+| Inspector-editable Resource assets | No | Yes | No |
+| Suitable for isolated gameplay logic | Sometimes | Yes | Yes |
+
+A Node can, of course, expose Inspector properties and be serialized as part of a scene.
+
+## **1.4 — Configuration versus runtime state**
+
+This distinction is one of the most important foundations of scalable gameplay architecture.
+
+**Configuration describes what something is supposed to be. Runtime state describes what has happened to a particular instance.**
+
+For example:
+
+| Weapon configuration | Weapon runtime state |
+| --- | --- |
+| Maximum ammunition | Current ammunition |
+| Base damage | Temporary damage modifier |
+| Reload duration | Remaining reload time |
+| Weapon name | Current owner |
+| Maximum durability | Current durability |
+
+Configuration and runtime state often have different lifetimes and sharing requirements.
+
+### **The problematic implementation**
+
+```
+class_name Weapon
+extends Resource
+
+@export var max_ammo: int = 30
+
+var current_ammo: int = 30
+
+func fire() -> void:
+    current_ammo -= 1
+```
+
+This looks reasonable until two characters reference the same weapon Resource.
+
+Godot generally caches Resources loaded from the same path. Consequently, multiple objects can hold a reference to the same Resource instance.
+
+Godot Engine (stable) documentation in English
+
+**Player A**
+
+Ammunition: 30Fire
+
+**Player B**
+
+Ammunition: 30Fire
+
+Shared weapon.tres instance
+
+# **30** **/ 30**
+
+Both weapons modify the same ammunition value.
+
+Reset demonstration
+
+Firing either weapon changes the state of both because neither has independent ammunition.
+
+### **Improved implementation**
+
+Separate the weapon definition from the weapon instance.
+
+**weapon****\_****definition.gd**
+
+```
+class_name WeaponDefinition
+extends Resource
+
+@export var display_name: String
+@export var max_ammo: int = 30
+@export var base_damage: float = 10.0
+```
+
+**weapon****\_****instance.gd**
+
+```
+class_name WeaponInstance
+extends RefCounted
+
+var definition: WeaponDefinition
+var current_ammo: int
+
+func _init(data: WeaponDefinition) -> void:
+    definition = data
+    current_ammo = definition.max_ammo
+
+func fire() -> bool:
+    if current_ammo <= 0:
+        return false
+
+    current_ammo -= 1
+    return true
+```
+
+Usage:
+
+```
+var rifle_definition: WeaponDefinition = preload(
+    "res://weapons/rifle.tres"
+)
+
+var player_weapon := WeaponInstance.new(rifle_definition)
+var enemy_weapon := WeaponInstance.new(rifle_definition)
+
+player_weapon.fire()
+
+print(player_weapon.current_ammo) # 29
+print(enemy_weapon.current_ammo)  # 30
+```
+
+**Player A**
+
+Fire
+
+WeaponInstance A
+
+# **30** **/ 30**
+
+**Player B**
+
+Fire
+
+WeaponInstance B
+
+# **30** **/ 30**
+
+**Shared WeaponDefinition**
+
+Maximum ammo: 30 · Base damage: 10
+
+Reset demonstration
+
+Both weapons share configuration while maintaining independent runtime state.
+
+### **Are Resources always immutable?**
+
+No. Godot does not enforce Resources as immutable objects.
+
+Resources can hold mutable runtime state, and features such as `resource_local_to_scene` and Resource duplication can be used to create independent instances.
+
+However, treating shared configuration Resources as read-only during ordinary gameplay is a useful default convention.
+
+It eliminates an entire category of unintended shared-state bugs.
+
+This architecture also relates to the **Flyweight pattern**, which separates shareable intrinsic information from instance-specific information. We will examine that pattern formally in Part 4.
+
+## **1.5 — Composition versus inheritance**
+
+Inheritance and composition solve different problems.
+
+Inheritance expresses specialization. Composition assembles capabilities.
+
+### **Inheritance**
+
+Suppose a game begins with the following classes:
+
+```
+Character
+├── Player
+└── Enemy
+    ├── FlyingEnemy
+    └── GroundEnemy
+```
+
+This is initially manageable.
+
+Then you introduce enemies that can shoot, patrol, become invisible, regenerate health or explode upon death.
+
+```
+Character
+└── Enemy
+    ├── FlyingEnemy
+    │   ├── FlyingRangedEnemy
+    │   └── FlyingMeleeEnemy
+    └── GroundEnemy
+        ├── GroundRangedEnemy
+        └── GroundMeleeEnemy
+```
+
+What happens when a flying enemy needs the same regeneration behavior as a ground enemy?
+
+Inheritance begins to work against you because capabilities do not necessarily form a clean hierarchical relationship.
+
+### **Composition**
+
+Instead of defining every possible combination through subclasses, define capabilities that can be assembled.
+
+**Player**
+
+PlayerInput
+
+GroundMovement
+
+Health
+
+Weapon
+
+**Flying enemy**
+
+AIController
+
+FlightMovement
+
+Health
+
+Weapon
+
+**Ground enemy**
+
+AIController
+
+GroundMovement
+
+Health
+
+Regeneration
+
+**Destructible crate**
+
+Health
+
+LootDrop
+
+Independent capabilities can be reused across otherwise unrelated entities.
+
+This closely resembles the component architecture you have already experimented with.
+
+However, composition introduces additional architectural questions:
+
+- How do components obtain their dependencies?
+
+- Who coordinates interactions between components?
+
+- Should components reference each other?
+
+- Which component owns a particular piece of state?
+
+- How do components communicate externally?
+
+- How independently reusable should a component be?
+
+Simply splitting a large script into smaller scripts does not necessarily solve these problems.
+
+### **When inheritance is appropriate**
+
+Inheritance is still a valuable tool in Godot.
+
+Consider a requirement evaluation system:
+
+```
+class_name Requirement
+extends Resource
+
+func is_met() -> bool:
+    return false
+```
+
+```
+class_name LevelRequirement
+extends Requirement
+
+@export var required_level: int = 1
+@export var player_level: int = 1
+
+func is_met() -> bool:
+    return player_level >= required_level
+```
+
+The inheritance relationship is meaningful because `LevelRequirement` implements the same behavioral contract as `Requirement`.
+
+For a real game, the player's current level should ordinarily be passed as runtime context rather than stored in the shared requirement configuration. This simplified example illustrates polymorphism rather than a finished requirement system.
+
+Inheritance is particularly suitable for:
+
+- Families of interchangeable behaviors
+
+- Strategies
+
+- Requirements and conditions
+
+- Gameplay effects
+
+- Commands
+
+- State implementations
+
+- Stable specializations of engine classes
+
+Composition is particularly suitable for assembling entities whose capabilities can vary independently.
+
+**Use inheritance to establish common contracts. Use composition to assemble different capabilities.**
+
+Godot's support for both scene composition and scene inheritance makes these approaches complementary.
+
+Godot Engine (stable) documentation in English
+
+## **1.6 — Encapsulation and state ownership**
+
+Suppose you implement a health component.
+
+### **Weak encapsulation**
+
+```
+class_name HealthComponent
+extends Node
+
+@export var max_health: int = 100
+var current_health: int = 100
+```
+
+Other objects might modify its health directly:
+
+```
+enemy.health.current_health -= 25
+```
+
+That works initially. But what happens when you add:
+
+- Invulnerability
+
+- Minimum and maximum health enforcement
+
+- Death notifications
+
+- Damage statistics
+
+- UI updates
+
+- Healing restrictions
+
+- Damage reactions
+
+Every object that modifies health must now know about these additional requirements.
+
+### **Stronger encapsulation**
+
+```
+class_name HealthComponent
+extends Node
+
+signal health_changed(current: int, maximum: int)
+signal died
+
+@export var max_health: int = 100
+
+var _current_health: int
+
+func _ready() -> void:
+    _current_health = max_health
+
+func get_health() -> int:
+    return _current_health
+
+func is_alive() -> bool:
+    return _current_health > 0
+
+func take_damage(amount: int) -> void:
+    if amount <= 0 or not is_alive():
+        return
+
+    _current_health = maxi(
+        0,
+        _current_health - amount
+    )
+
+    health_changed.emit(_current_health, max_health)
+
+    if _current_health == 0:
+        died.emit()
+
+func heal(amount: int) -> void:
+    if amount <= 0 or not is_alive():
+        return
+
+    _current_health = mini(
+        max_health,
+        _current_health + amount
+    )
+
+    health_changed.emit(_current_health, max_health)
+```
+
+The component now controls how health changes.
+
+It owns the rules that maintain valid health state.
+
+Solid arrows represent requests. Dashed arrows represent notifications.
+
+The HealthComponent does not need to know that a health bar exists.
+
+It does not need to know how the character's death animation works.
+
+It does not need to know whether the damage originated from an enemy, environmental hazard or status effect.
+
+Those responsibilities belong elsewhere.
+
+### **GDScript and encapsulation**
+
+The underscore prefix in `_current_health` is a convention indicating internal implementation details. It does not enforce private access.
+
+GDScript allows you to establish architectural contracts through naming, types, properties and public methods, but developers must still respect those contracts.
+
+### **Invariants**
+
+An invariant is a condition that should remain true throughout the valid lifetime of an object.
+
+For the health component:
+
+```TODO
+\\\[ 0 \\leq \\text{current health} \\leq \\text{maximum health} \\\]
+```
+
+Encapsulation helps ensure that all changes preserve this condition.
+
+For a more complete implementation, changing maximum health at runtime would also require controlled handling.
+
+Other game invariants include:
+
+| System | Example invariant |
+| --- | --- |
+| Inventory | Item quantity cannot be negative. |
+| Equipment | An equipment slot cannot contain incompatible items. |
+| Turn-based combat | Only an eligible actor can perform a turn. |
+| Quest system | A completed quest cannot be completed twice unless repeatable. |
+| Card game | A card instance cannot simultaneously occupy two exclusive zones. |
+
+Designing systems around invariants is often more useful than designing them around a named pattern.
+
+## **1.7 — Coupling and cohesion**
+
+### **Coupling**
+
+Coupling describes how dependent two pieces of software are on each other.
+
+Consider this implementation inside a damageable enemy:
+
+```
+func die() -> void:
+    get_node("/root/Main/UI/ScoreLabel").text = "100"
+    get_node("/root/Main/Player").experience += 25
+    queue_free()
+```
+
+The enemy now depends upon:
+
+- A particular scene hierarchy
+
+- A particular UI implementation
+
+- The existence of a player
+
+- The player's internal experience representation
+
+- The game's scoring rules
+
+Reusing the enemy in another level, test scene or game becomes difficult.
+
+A less coupled version might be:
+
+```
+signal died(experience_reward: int)
+
+func die() -> void:
+    died.emit(25)
+    queue_free()
+```
+
+The surrounding game context decides how to respond.
+
+Godot's scene organization recommendations favor scene independence and explicitly supplied external dependencies where independence is not possible.
+
+Godot Engine (stable) documentation in English
+
+### **Cohesion**
+
+Cohesion describes how closely related the responsibilities within a single object are.
+
+A cohesive HealthComponent contains health-related behavior.
+
+A poorly cohesive HealthComponent might:
+
+- Manage health
+
+- Play character footsteps
+
+- Track inventory capacity
+
+- Change quest progress
+
+- Control the pause menu
+
+These responsibilities have no compelling reason to live together.
+
+**Low cohesion, high coupling**
+
+Responsibilities and dependencies are tangled together.
+
+**High cohesion, lower coupling**
+
+Related responsibilities are grouped behind defined boundaries.
+
+The general objective is high cohesion and appropriately low coupling.
+
+Notice the word *appropriately*.
+
+A movement controller depending on a CharacterBody2D is not inherently problematic. That dependency may be both intentional and fundamental to its purpose.
+
+Removing useful dependencies merely to achieve theoretical decoupling can make a system harder to understand.
+
+## **1.8 — Applying SOLID principles to Godot**
+
+SOLID provides useful design heuristics, but applying them mechanically can produce excessive abstraction.
+
+| Principle | Practical Godot interpretation |
+| --- | --- |
+| S — Single Responsibility | Give scripts focused responsibilities with coherent reasons to change. |
+| O — Open/Closed | Enable new gameplay variants through configuration or interchangeable behavior. |
+| L — Liskov Substitution | Derived classes should honor the behavioral contracts of their base classes. |
+| I — Interface Segregation | Avoid requiring objects to depend on functionality they do not use. |
+| D — Dependency Inversion | Make high-level gameplay rules independent of unnecessary implementation details. |
+
+### **Single Responsibility Principle**
+
+A player script handling input, movement, combat, inventory, dialogue, quest progression and save/load is likely to become problematic.
+
+But that does not mean every function should become its own component.
+
+The responsibility boundary should be meaningful.
+
+For example, calculating movement direction, applying acceleration and enforcing maximum movement speed may reasonably belong to the same movement controller.
+
+### **Open/Closed Principle**
+
+Consider a weapon system that repeatedly needs modification:
+
+```
+func attack(weapon_type: String) -> void:
+    match weapon_type:
+        "sword":
+            perform_melee_attack()
+        "bow":
+            spawn_arrow()
+        "staff":
+            cast_spell()
+```
+
+Adding weapon behaviors requires editing this function.
+
+That may be perfectly reasonable for a game with three fixed weapons.
+
+If the game eventually requires dozens of weapon behaviors, a polymorphic design becomes more compelling.
+
+```
+class_name AttackBehavior
+extends Resource
+
+func execute(user: Node2D) -> void:
+    push_error("AttackBehavior.execute() not implemented")
+```
+
+Individual Resources could implement melee attacks, projectile attacks or other behavior.
+
+The weapon controller calls the configured behavior without requiring knowledge of every implementation.
+
+This is closely related to the **Strategy pattern**.
+
+### **Liskov Substitution Principle**
+
+Suppose several movement implementations share a base class.
+
+Every implementation should honor the assumptions made by callers of that base class.
+
+If `move()` expects a normalized direction and a time delta, one subclass should not silently interpret the direction as an absolute world position.
+
+Satisfying the same method signature is not sufficient. The behavior must also respect the contract.
+
+### **Interface Segregation Principle**
+
+An object that merely applies damage should not need access to an enemy's complete AI controller.
+
+Providing the HealthComponent or an appropriate damage-receiving interface is more focused.
+
+Godot supports several approaches to defining contracts, including typed references, inheritance and duck typing. Its documentation discusses these interface mechanisms in the context of engine objects.
+
+Godot Engine (stable) documentation in English
+
+### **Dependency Inversion Principle**
+
+A combat system should not necessarily depend on a specific player character scene.
+
+For example:
+
+```
+func resolve_attack(
+    base_damage: float,
+    target: HealthComponent
+) -> void:
+    target.take_damage(roundi(base_damage))
+```
+
+The combat function can operate on a player, enemy or destructible object as long as it is supplied with a suitable HealthComponent.
+
+It does not need to locate or understand the entire entity.
+
+Dependency inversion does not require introducing abstract interfaces everywhere. Sometimes a focused concrete type is entirely sufficient.
+
+## **1.9 — Architectural boundaries and lifetimes**
+
+When deciding where a system belongs, consider how long it should exist.
+
+This is frequently a better starting point than asking whether it should be an Autoload.
+
+### **Entity lifetime**
+
+The system exists as long as a particular game entity exists.
+
+Examples: enemy health, projectile lifetime, character movement.
+
+A child Node or an object owned by the entity is frequently appropriate.
+
+### **Level lifetime**
+
+The system exists while a level or encounter is active.
+
+Examples: wave spawning, encounter objectives, local enemy coordination.
+
+A level-owned controller is frequently appropriate.
+
+### **Session lifetime**
+
+The system survives transitions between levels but should reset when starting a new game.
+
+Examples: quest progress, player inventory, campaign state.
+
+A persistent GameSession object or node is frequently appropriate.
+
+### **Application lifetime**
+
+The system exists from application startup until shutdown.
+
+Examples: settings, platform integration and certain persistence services.
+
+An Autoload may be appropriate.
+
+### **Why not make everything persistent?**
+
+Suppose enemy encounter state lives inside an Autoload. When the player changes levels, starts a new game or loads a save, that state must be deliberately cleaned up.
+
+If it instead belongs to the encounter itself, much of the cleanup can follow naturally from the encounter's destruction.
+
+Godot's own guidance compares the encapsulation benefits of ordinary scene-owned nodes against the convenience of globally accessible Autoloads.
+
+Godot Engine (stable) documentation in English
+
+**Prefer the smallest lifetime that satisfies the requirements.**
+
+## **1.10 — Architectural ownership versus scene-tree ownership**
+
+The word *ownership* has several meanings in Godot.
+
+| Ownership concept | Meaning |
+| --- | --- |
+| Scene-tree parent | Controls hierarchical placement and child lifetime. |
+| Node.owner | Determines scene ownership for packing and editor-related purposes. |
+| State ownership | Determines which object is authoritative over particular data. |
+| Reference ownership | Determines who retains a reference to an object. |
+| Responsibility ownership | Determines which system performs a particular operation. |
+
+These concepts should not be confused.
+
+Consider a health bar displayed above a character.
+
+```
+Character
+├── HealthComponent
+├── Sprite2D
+└── HealthBar
+```
+
+The Character is the tree parent of both the HealthComponent and HealthBar.
+
+However:
+
+- The HealthComponent owns the health state.
+
+- The HealthBar owns the presentation of that state.
+
+- The Character owns the coordination of its constituent parts.
+
+The health bar's position in the scene tree does not make it authoritative over the character's health.
+
+This distinction becomes especially important when developing larger UI systems, inventory systems and save/load mechanisms.
+
+## **1.11 — A practical baseline architecture**
+
+The following is a reasonable starting point for a moderately complex single-player game.
+
+It is not a mandatory template.
+
+**Main**
+
+Application composition root
+
+**GameSession**
+
+**World**
+
+CurrentLevel
+
+Player
+
+EncounterController
+
+**SessionState**
+
+**GameplaySystems**
+
+**UI**
+
+MainMenu
+
+HUD
+
+PauseMenu
+
+TransitionOverlay
+
+Optional application-wide Autoloads
+
+SettingsService
+
+SaveService
+
+In this conceptual structure:
+
+- **Main** assembles the application and connects major subsystems.
+
+- **GameSession** represents an active playthrough.
+
+- **World** contains physical gameplay entities.
+
+- **SessionState** owns persistent runtime information.
+
+- **GameplaySystems** contains coordination that does not belong to individual entities.
+
+- **UI** presents information and forwards user intent.
+
+- **Autoloads** provide the few services whose lifetime genuinely matches the application.
+
+Not every game needs every element. SessionState could be a RefCounted object held by GameSession rather than a child Node, for example.
+
+A small arcade game could use only a world scene, a player and a HUD.
+
+A large RPG might have several independently managed world subsystems, numerous simulation models and persistent entity registries.
+
+The underlying principles remain the same.
+
+## **1.12 — Architectural decision-making reference**
+
+When implementing new functionality, use the following questions to identify an appropriate design.
+
+| Question | Architectural consideration |
+| --- | --- |
+| What responsibility am I implementing? | Cohesion |
+| Does this functionality need the scene tree? | Node versus RefCounted |
+| Does it need editor configuration or serialization? | Resource |
+| Is this information shared or instance-specific? | Configuration versus state |
+| Who is authoritative over the information? | State ownership |
+| How long should this functionality exist? | Lifecycle |
+| What does it depend upon? | Coupling and dependency injection |
+| Does the behavior vary between implementations? | Strategy or polymorphism |
+| Does functionality vary between entities? | Composition |
+| Does something need to react to an occurrence? | Observer and signals |
+| Does something need to request an operation? | Direct calls or Command |
+| Is the additional abstraction solving an existing problem? | Appropriate complexity |
+
+You can use this interactive decision aid as a simplified reference.
+
+### **Godot implementation selector**
+
+Select the requirements of a piece of functionality.
+
+Requires scene-tree participation?
+
+Yes
+
+No
+
+Requires Inspector configuration or serialization?
+
+Yes
+
+No
+
+Maintains independent mutable runtime state?
+
+Yes
+
+No
+
+Requires interchangeable behavior implementations?
+
+Yes
+
+No
+
+Suggested starting architecture
+
+# **Node + Resource**
+
+Use a Node for the scene-tree behavior. Extract substantial reusable configuration into a Resource.
+
+**Relevant pattern: Strategy**
+
+Define a common behavioral contract and supply the appropriate implementation through composition.
+
+**State consideration**
+
+Establish a single authoritative owner for the mutable state and define how it may be changed.
+
+## **1.13 — Common architectural mistakes**
+
+| Mistake | Better approach |
+| --- | --- |
+| Everything is a Node | Choose the base class according to actual requirements. |
+| Everything is an Autoload | Scope systems to their appropriate lifetime. |
+| Every entity has a large inheritance hierarchy | Compose independently varying capabilities. |
+| Every component discovers its own dependencies | Supply dependencies explicitly where appropriate. |
+| Signals are used for every interaction | Use direct calls for intentional requests and signals for notifications. |
+| Shared Resources contain unintended shared state | Separate configuration and runtime instances. |
+| Several systems maintain copies of the same authoritative state | Establish one state owner. |
+| UI directly implements gameplay rules | Separate presentation from game behavior. |
+| Every small behavior becomes its own component | Introduce boundaries that solve meaningful problems. |
+| A full framework is built before gameplay exists | Implement a working feature and evolve its architecture. |
+| Performance optimizations dictate the initial architecture | Profile representative workloads before introducing specialized solutions. |
+
+The final two are especially important.
+
+Architectural knowledge should increase your ability to build games, not increase the number of prerequisites you believe must be satisfied before building them.
+
+## **1.14 — Recommended foundational principles**
+
+The following conventions will form the baseline for the remaining parts of this handbook.
+
+01
+
+**Prefer self-contained scenes.**
+
+Avoid assumptions about external scene hierarchies.
+
+02
+
+**Choose the least powerful sufficient abstraction.**
+
+Do not introduce a Node, class or subsystem without a meaningful reason.
+
+03
+
+**Separate configuration from runtime state.**
+
+Share definitions while controlling independent instance data.
+
+04
+
+**Establish authoritative state ownership.**
+
+Give each important piece of state a defined owner and mutation contract.
+
+05
+
+**Compose capabilities and inherit contracts.**
+
+Use both mechanisms where their respective strengths apply.
+
+06
+
+**Make dependencies intentional and visible.**
+
+Avoid unnecessary global lookups and implicit environmental assumptions.
+
+07
+
+**Distinguish requests from notifications.**
+
+Methods request behavior; signals commonly announce occurrences.
+
+08
+
+**Scope functionality to its appropriate lifetime.**
+
+Keep entity, level, session and application concerns distinct.
+
+09
+
+**Keep content creation efficient.**
+
+Use configurable scenes and Resources rather than unnecessary script duplication.
+
+10
+
+**Evolve architecture alongside requirements.**
+
+Introduce complexity when its benefits justify its costs.
+
+These are recommended architectural conventions synthesized for this guide, not mandatory engine rules.
+
+## **1.15 — Practical exercise**
+
+### **The damageable entity sandbox**
+
+**Objective:** Apply the principles from this chapter without introducing an elaborate framework.
+
+Build three different entities:
+
+| Entity | Capabilities |
+| --- | --- |
+| Player | Movement, health |
+| Enemy | Health, automatic movement |
+| Destructible crate | Health, item drop upon destruction |
+
+All three should use the same HealthComponent.
+
+Introduce a shared custom Resource describing base entity statistics, while ensuring each entity maintains independent runtime health.
+
+**Constraints**
+
+- No global event bus.
+
+- No gameplay manager Autoload.
+
+- No general-purpose entity framework.
+
+- No save/load functionality.
+
+- No UI polish requirements.
+
+- No inheritance hierarchy merely for sharing health behavior.
+
+**Exit conditions**
+
+The player, enemy and crate can take damage independently. The health component can be tested in isolation after initialization. The entities determine their own reactions to death. Adding a fourth damageable entity does not require modifying HealthComponent.
+
+The exercise is optional as part of reading the handbook, but it provides a concrete way to verify that you understand the architectural boundaries rather than simply recognizing the terminology.
+
+## **1.16 — Chapter references**
+
+| Reference | Recommended reading |
+| --- | --- |
+| Godot documentation | Godot's design philosophy |
+| Godot documentation | Applying object-oriented principles in Godot |
+| Godot documentation | Scene organization |
+| Godot documentation | When and how to avoid using nodes for everything |
+| Godot documentation | When to use scenes versus scripts |
+| Godot documentation | Godot interfaces |
+| Godot documentation | Autoloads versus regular nodes |
+| Godot documentation | Resources |
+| Godot API reference | Resource |
+| GDQuest | Design Patterns in Godot |
+| GDQuest | Dependency Injection |
+| Robert Nystrom | Game Programming Patterns |
+| Gamma, Helm, Johnson, Vlissides | Design Patterns: Elements of Reusable Object-Oriented Software (1994) |
+
+# **Handbook development checkpoint**
+
+## **Documentation progress**
+
+1 of 10 parts
+
+1\. Thinking Architecturally in Godot
+
+Drafted
+
+2\. Scene Architecture and Composition
+
+Next
+
+3\. Communication and Dependencies
+
+4\. Data and State Architecture
+
+5\. Behavioral Patterns
+
+6\. Creational and Structural Patterns
+
+7\. Game-Specific Architectural Patterns
+
+8\. Gameplay System Architecture
+
+9\. Application-Level Architecture
+
+10\. Scaling, Testing and Evolving Architecture
+
+### **Scope decisions and limitations**
+
+I have made the following decisions for the handbook without requiring additional clarification:
+
+- GDScript is the primary implementation language.
+
+- The handbook is genre-independent, with an emphasis on single-player gameplay architecture.
+
+- Examples will primarily use 2D Godot projects where dimensionality is relevant.
+
+- Multiplayer networking and distributed simulation are outside the initial scope because they introduce substantially different architectural requirements.
+
+- Examples will favor broadly available Godot 4 APIs over features exclusive to particular recent minor releases.
+
+- Code examples in this installment are illustrative and have not been executed in a Godot runtime.
+
+- The official Godot references were checked, but not every supplementary book or source has been exhaustively reviewed yet.
+
+I recommend eventually consolidating the completed handbook into a collection of Markdown documents with a navigable index, internal chapter links and accompanying Godot example projects. This would provide a durable, searchable, version-controllable reference that does not depend on retrieving an old ChatGPT conversation.
+
+### **Next installment**
+
+**Part 2 — Scene Architecture and Composition** will go substantially deeper into the specific problem that prompted this request: how to construct component-based entities, where their functionality should reside, how their dependencies should be supplied, and how their behavior should be coordinated.
+
+It will cover concrete scene hierarchies, component implementation variants, entity root scripts, dependency injection, component-to-component communication, initialization order and the circumstances under which component-based architecture becomes counterproductive.
