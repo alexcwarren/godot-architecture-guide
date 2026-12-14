@@ -8,18 +8,24 @@ export default defineConfig({
 	base: '/godot-architecture-guide',
 	integrations: [
 		starlight({
-			title: 'My Docs',
+			title: 'Sidebar',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/withastro/starlight' }],
 			sidebar: [
 				{
-					label: 'Guides',
+					label: 'Volume I - Foundations',
+					items: [
+						{ slug: 'foundations/part-01' },
+					],
+				},
+				{
+					label: 'Starlight Guides',
 					items: [
 						// Each item here is one entry in the navigation menu.
 						{ label: 'Example Guide', slug: 'guides/example' },
 					],
 				},
 				{
-					label: 'Reference',
+					label: 'Starlight Reference',
 					items: [{ autogenerate: { directory: 'reference' } }],
 				},
 			],
