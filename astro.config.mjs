@@ -17,6 +17,13 @@ export default defineConfig({
 						{ slug: 'foundations/part-01' },
 						{ slug: 'foundations/part-02' },
 						{ slug: 'foundations/part-03' },
+						{ slug: 'foundations/part-04' },
+					],
+				},
+				{
+					label: 'Volume II - Design Patterns',
+					items: [
+						{ slug: 'design-patterns/part-05' },
 					],
 				},
 				{

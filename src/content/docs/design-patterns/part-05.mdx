@@ -1,0 +1,776 @@
+---
+title: "Part 5 — Behavioral Patterns"
+description: "Design predictable gameplay behavior with state machines, strategies, commands, responsibility chains, behavior trees, and utility-based decision-making in Godot 4."
+sidebar:
+  order: 5
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+**Volume II — Design Patterns · Review draft · Godot 4 / GDScript**
+
+The four foundational chapters established where functionality belongs, how objects communicate, and who owns game state. This chapter examines how to organize the rules that determine what an entity does next.
+
+A character might walk, dash, attack, recover, or die. An NPC might negotiate, investigate a noise, or retreat. A card might be playable only during a particular phase of a turn. All of these are behavioral problems, but they are not necessarily problems for the same pattern.
+
+By the end of this chapter, you should be able to distinguish modes, algorithms, requests, workflows and decisions; implement several forms of state machine; represent actions independently of their callers; compose rule evaluation; and combine decision-making with reliable action execution.
+
+:::note[Example conventions]
+Examples use typed GDScript and target single-player Godot 4 games. Most avoid APIs introduced after Godot 4.0; the optional abstract-class syntax requires Godot 4.5 or later. Snippets in different sections are independent unless explicitly identified as part of the integrated case study. Code has been reviewed conceptually but has not been executed in Godot. The AI patterns discussed here are conventional game AI, not machine learning.
+:::
+
+## 5.1 — Understanding behavioral architecture
+
+Behavioral architecture concerns the selection, execution and coordination of actions over time. A useful first step is to identify which of those responsibilities is causing difficulty.
+
+| Problem | Example | Candidate solution |
+| --- | --- | --- |
+| Mutually exclusive modes | An actor cannot dash and recover simultaneously | State machine |
+| Interchangeable algorithm | Different enemies select targets differently | Strategy |
+| Operation as a value | A tactical move must be queued before execution | Command |
+| Ordered handling | Several systems may consume an interaction request | Chain of Responsibility |
+| Fixed workflow, variable steps | Different spells follow the same activation sequence | Template Method |
+| Structured conditional activity | A guard patrols unless it detects an intruder | Behavior tree |
+| Competing priorities | An NPC weighs hunger, danger and curiosity | Utility AI |
+
+These patterns address different axes of change. A state machine and a strategy can both use polymorphic objects, but their purpose differs: the machine tracks an active mode and transitions, whereas the strategy supplies a replaceable policy. A command represents an operation that may be executed later. A behavior tree and a utility selector decide which operations are appropriate, but neither needs to own their implementation.
+
+### Separate decision from execution
+
+Consider an enemy that discovers an opponent, selects an attack, starts an animation, moves into range, spends stamina and resolves damage inside one function. This is easy to write once and difficult to extend safely.
+
+A more explicit architecture separates the stages:
+
+```text
+Perception / input
+        |
+        v
+Decision policy -----> intended action
+                            |
+                            v
+                       Action executor
+                            |
+                            v
+                     Authoritative models
+                            |
+                            v
+                         Presentation
+```
+
+Input and perception provide facts. A policy selects an intention. An executor checks and performs it. Models enforce invariants. Presentation reflects the result. For a simple player controller, these responsibilities may fit in one script; they become architectural boundaries only when separating them helps.
+
+For instance, deciding to use a healing potion does not establish that a potion exists. The inventory remains authoritative and can reject the request. An NPC strategy must never bypass gameplay rules simply because its decision is autonomous.
+
+## 5.2 — Start with explicit rules, not a framework
+
+The simplest representation of a behavioral rule is often a conditional, a function or an enum. Pattern selection should follow an actual problem with these simpler tools.
+
+```gdscript title="door_controller.gd"
+extends Node
+
+var locked: bool = true
+var opened: bool = false
+
+func try_open() -> bool:
+    if locked or opened:
+        return false
+    opened = true
+    return true
+```
+
+There is little value in introducing a strategy, a behavior tree and a command hierarchy for this door. Its rules are local, short and understandable.
+
+However, adding jammed, opening, closing and broken modes changes the problem. Some modes may be incompatible, and each may have different responses to an input. Now the representation matters.
+
+### Three questions to ask before extracting a pattern
+
+1. What invalid combinations or duplicated decisions exist today?
+2. What behavior must vary independently of the rest of the implementation?
+3. Does the proposed abstraction make the next concrete change easier to implement and test?
+
+:::tip[Patterns are not maturity levels]
+An enum-based machine is not an inferior version of a node-based machine. A switch statement is not automatically an architectural defect. Prefer the smallest representation that makes the rules explicit.
+:::
+
+## 5.3 — Finite state machines: modeling legal behavior
+
+**Intent:** Represent a bounded set of modes, the legal transitions between them, and the behavior associated with each mode.
+
+A finite state machine (FSM) has a set of states, an initial state, and rules for moving between states. A transition may be triggered by an input, an elapsed duration, a signal, or a condition evaluated during an update. A guard is a condition that must hold for a transition to be legal.
+
+Consider a turn-based encounter:
+
+```text
+PLAYER_TURN --> RESOLVING --> ENEMY_TURN
+     ^                           |
+     +---------------------------+
+
+Any active phase --> FINISHED
+```
+
+The model makes it possible to answer whether a player may act without consulting several loosely related booleans.
+
+### The Boolean accumulation problem
+
+```gdscript
+var is_attacking: bool = false
+var is_recovering: bool = false
+var is_stunned: bool = false
+var is_dead: bool = false
+```
+
+Four Boolean values permit sixteen combinations. Some may be intended, others nonsensical. An enum can express mutually exclusive modes directly. Do not combine independent facts merely to remove booleans: being poisoned and being airborne can legitimately coexist.
+
+### Transition table
+
+For an attack lifecycle:
+
+| Current | Trigger | Guard | Next |
+| --- | --- | --- | --- |
+| READY | Attack requested | Target valid | WINDUP |
+| WINDUP | Windup elapsed | Actor can act | RECOVERY |
+| WINDUP | Interrupted | None | READY |
+| RECOVERY | Recovery elapsed | None | READY |
+| Any non-dead mode | Actor dies | None | DEAD |
+
+Define the table before implementing the callbacks. It identifies requirements that are otherwise buried in branches. For example, does an interrupted attack spend its resource cost? Does death cancel a pending hit? A state machine cannot answer those design questions for you.
+
+### Entry, update and exit
+
+A state often has three types of behavior:
+
+- Entry: initialize timers, acquire temporary resources or request an animation once.
+- Update: perform recurring work while the state is active.
+- Exit: release temporary resources and stop work belonging to the departing state.
+
+Distinguish these from Node lifecycle callbacks. A state node's `_ready()` is not its state-entry callback. It may enter a gameplay state many times without leaving the scene tree.
+
+## 5.4 — Implementing an enum-based state machine
+
+This example is a small, independently testable attack cycle. It intentionally leaves damage, animation and target validation outside the model. The caller must validate an attack before requesting it.
+
+```gdscript title="attack_cycle.gd"
+class_name AttackCycle
+extends RefCounted
+
+signal phase_changed(previous: int, current: int)
+signal strike_requested
+
+enum Phase { READY, WINDUP, RECOVERY, DEAD }
+
+var phase: Phase = Phase.READY
+var _remaining: float = 0.0
+
+func request_attack() -> bool:
+    if phase != Phase.READY:
+        return false
+    _transition(Phase.WINDUP, 0.25)
+    return true
+
+func tick(delta: float) -> void:
+    if phase != Phase.WINDUP and phase != Phase.RECOVERY:
+        return
+    _remaining = maxf(0.0, _remaining - maxf(delta, 0.0))
+    if _remaining > 0.0:
+        return
+    match phase:
+        Phase.WINDUP:
+            _transition(Phase.RECOVERY, 0.4)
+            if phase == Phase.RECOVERY:
+                strike_requested.emit()
+        Phase.RECOVERY:
+            _transition(Phase.READY, 0.0)
+
+func interrupt() -> void:
+    if phase == Phase.WINDUP:
+        _transition(Phase.READY, 0.0)
+
+func die() -> void:
+    if phase != Phase.DEAD:
+        _transition(Phase.DEAD, 0.0)
+
+func _transition(next: Phase, duration: float) -> void:
+    var previous := phase
+    phase = next
+    _remaining = duration
+    phase_changed.emit(previous, phase)
+```
+
+A controller owns one AttackCycle per actor and calls `tick(delta)` from `_physics_process()` or from a simulation scheduler. It connects `strike_requested` to its combat resolver, which validates the current target again before resolving damage.
+
+The implementation deliberately commits at most one timed transition per tick. Excess elapsed time is discarded; for a timing-accurate simulation you might consume the remainder in a bounded loop or use integer simulation ticks. This is a policy decision, not a universal FSM requirement.
+
+The example also assumes phase observers are passive and do not recursively call `tick()` or request new attacks. The recheck before `strike_requested` handles a simple synchronous death response, but does not provide a general reentrancy guarantee. Section 5.8 introduces stricter transition policies.
+
+### Why centralize transitions?
+
+Setting `phase` at arbitrary call sites risks skipping timer initialization or notifications. The `_transition()` method gives all transitions a common commit point. Public mutation methods express which transitions are legal. In GDScript, the underscore convention is not enforced privacy; callers must respect the contract.
+
+### Verify the model without a scene
+
+```gdscript
+var cycle := AttackCycle.new()
+assert(cycle.request_attack())
+assert(not cycle.request_attack())
+cycle.tick(0.3)
+assert(cycle.phase == AttackCycle.Phase.RECOVERY)
+cycle.tick(0.5)
+assert(cycle.phase == AttackCycle.Phase.READY)
+cycle.die()
+assert(not cycle.request_attack())
+```
+
+This verifies phase progression but not notifications, target validity or integration. Additional tests should count strike requests and ensure interrupted attacks do not strike.
+
+### When to use and when to replace it
+
+Use an enum machine for a small number of modes with straightforward logic. It has minimal allocation and a highly visible transition model. Consider extracting state objects when the behavior of each state grows substantial, several entities reuse states, or a single controller becomes difficult to navigate. The number of states alone is not a sufficient reason to migrate.
+
+## 5.5 — The State pattern: encapsulating mode-specific behavior
+
+**Intent:** Give each mode an independent implementation while preserving a single authority over which mode is active.
+
+The State pattern and an FSM are related but not identical. An FSM describes the behavioral model; the State pattern is one object-oriented way of implementing it. Robert Nystrom's [State chapter](https://github.com/munificent/game-programming-patterns/blob/master/book/state.markdown) discusses this progression and its limitations. GDQuest provides a [Godot-specific state machine guide](https://www.gdquest.com/library/pattern_finite_state_machine/).
+
+### Node-based implementation
+
+Consider a top-down character with normal movement, dash and recovery. State nodes allow designers to configure speed and duration through the Inspector. The machine alone invokes the active state; individual states do not implement autonomous physics callbacks.
+
+```text
+Character (CharacterBody2D)
+    CollisionShape2D
+    Sprite2D
+    LocomotionMachine (Node)
+        Walk (WalkMode)
+        Dash (DashMode)
+        Recover (RecoverMode)
+```
+
+The following five scripts form a coherent example. Add the input actions `move_left`, `move_right`, `move_up`, `move_down` and `dash` to the Input Map.
+
+```gdscript title="locomotion_mode.gd"
+class_name LocomotionMode
+extends Node
+
+@export var id: StringName
+
+func enter(_direction: Vector2) -> void:
+    pass
+
+func exit() -> void:
+    pass
+
+# Return an empty name to remain in this mode.
+func tick(_body: CharacterBody2D, _direction: Vector2,
+        _dash_pressed: bool, _delta: float) -> StringName:
+    return &""
+```
+
+```gdscript title="walk_mode.gd"
+class_name WalkMode
+extends LocomotionMode
+
+@export var speed: float = 160.0
+
+func tick(body: CharacterBody2D, direction: Vector2,
+        dash_pressed: bool, _delta: float) -> StringName:
+    body.velocity = direction * speed
+    if dash_pressed and not direction.is_zero_approx():
+        return &"dash"
+    return &""
+```
+
+```gdscript title="dash_mode.gd"
+class_name DashMode
+extends LocomotionMode
+
+@export var speed: float = 420.0
+@export var duration: float = 0.18
+var _remaining: float
+var _direction: Vector2
+
+func enter(direction: Vector2) -> void:
+    _direction = direction.normalized()
+    _remaining = duration
+
+func tick(body: CharacterBody2D, _input_direction: Vector2,
+        _dash_pressed: bool, delta: float) -> StringName:
+    body.velocity = _direction * speed
+    _remaining -= delta
+    if _remaining <= 0.0:
+        return &"recover"
+    return &""
+```
+
+```gdscript title="recover_mode.gd"
+class_name RecoverMode
+extends LocomotionMode
+
+@export var duration: float = 0.25
+var _remaining: float
+
+func enter(_direction: Vector2) -> void:
+    _remaining = duration
+
+func tick(body: CharacterBody2D, _direction: Vector2,
+        _dash_pressed: bool, delta: float) -> StringName:
+    body.velocity = Vector2.ZERO
+    _remaining -= delta
+    if _remaining <= 0.0:
+        return &"walk"
+    return &""
+```
+
+```gdscript title="locomotion_machine.gd"
+class_name LocomotionMachine
+extends Node
+
+signal mode_changed(current: StringName)
+
+@export var body: CharacterBody2D
+var _modes: Dictionary = {}
+var _current: LocomotionMode
+
+func _ready() -> void:
+    if not is_instance_valid(body):
+        push_error("Assign a locomotion body")
+        set_physics_process(false)
+        return
+    for child in get_children():
+        if child is LocomotionMode:
+            var mode := child as LocomotionMode
+            if mode.id == &"" or _modes.has(mode.id):
+                push_error("Missing or duplicate locomotion mode ID")
+                set_physics_process(false)
+                return
+            _modes[mode.id] = mode
+    for required in [&"walk", &"dash", &"recover"]:
+        if not _modes.has(required):
+            push_error("Missing locomotion mode: " + str(required))
+            set_physics_process(false)
+            return
+    _current = _modes[&"walk"] as LocomotionMode
+    _current.enter(Vector2.ZERO)
+
+func _physics_process(delta: float) -> void:
+    var direction := Input.get_vector(
+        "move_left", "move_right", "move_up", "move_down")
+    var next := _current.tick(body, direction,
+        Input.is_action_just_pressed("dash"), delta)
+    body.move_and_slide()
+    if next != &"" and next != _current.id:
+        _transition(next, direction)
+
+func _transition(id: StringName, direction: Vector2) -> void:
+    if not _modes.has(id):
+        push_error("Unknown locomotion mode: " + str(id))
+        return
+    _current.exit()
+    _current = _modes[id] as LocomotionMode
+    _current.enter(direction)
+    mode_changed.emit(id)
+```
+
+### Assembly and execution contract
+
+Assign the CharacterBody2D to the machine's `body` property, set its motion mode to Floating for this top-down example, and assign the child state IDs `walk`, `dash`, and `recover`. No other component should call `move_and_slide()` on the same body. The machine applies movement for the current state and then commits the requested transition; the next state begins performing movement on the following physics tick.
+
+The example does not enforce an independent transition adjacency table. Its trusted state implementations define legal outgoing edges. If transitions become externally configurable, validate allowed edges in the machine itself. Likewise, input is read directly here to keep the example compact; in a larger character architecture, inject movement intent from the input or AI component as in Part 2.
+
+### Why return a transition request?
+
+A state can report its intended transition without locating another node or changing the machine's internal pointer. A return value makes the transition part of the explicit update contract, and the machine decides when to commit it. A signal-based request is also valid, but immediate signal handlers can cause the active state to change while its old update is still executing.
+
+### Trade-offs
+
+| Advantage | Cost |
+| --- | --- |
+| State-specific code and configuration | More files and wiring |
+| Scene-tree visibility | Node lifecycle must be understood |
+| Independent state implementations | Common context must be designed carefully |
+| Reusable behaviors | State IDs and transition contracts must remain compatible |
+
+## 5.6 — Choosing Nodes, Resources or RefCounted states
+
+A state machine is a behavioral abstraction, not a requirement to populate a scene tree with nodes.
+
+| Representation | Useful when | Watch for |
+| --- | --- | --- |
+| Enum and match | Few compact modes | Growing conditional complexity |
+| Node states | Editor configuration, state-specific child nodes | Unintended processing in inactive states |
+| RefCounted states | Pure logic, runtime construction, tests | Reference cycles and explicit ownership |
+| Resource policies | Reusable authored state behavior or tuning | Shared mutable state |
+| AnimationTree state machine | Animation graph transitions | Confusing presentation with gameplay authority |
+
+A RefCounted state can implement the same entry, update and exit contract as a node. Its machine owns the state instances and supplies the actor or a narrow context when calling them. Avoid retaining reciprocal strong references between reference-counted machine and state objects.
+
+Resources are useful for definitions such as a dash's duration and speed. If a state stores a countdown, that countdown must be independent for each actor. Do not share a mutable state Resource asset between actors by accident (Part 4).
+
+### Abstract contracts in modern Godot
+
+Godot 4.5 added abstract GDScript classes and methods. For projects targeting that version or later, an explicit abstract base can communicate a mandatory implementation contract:
+
+```gdscript title="mode_policy.gd (Godot 4.5+)"
+@abstract
+class_name ModePolicy
+extends RefCounted
+
+@abstract func tick(delta: float) -> StringName
+```
+
+An abstract class cannot be directly instantiated. Earlier Godot 4 versions can use a base method with a diagnostic fallback instead. Do not use an abstract annotation solely because a base implementation intentionally does nothing; a default no-op entry or exit hook can be legitimate.
+
+See the [Godot 4.5 GDScript reference](https://docs.godotengine.org/en/4.5/tutorials/scripting/gdscript/gdscript_basics.html#abstract-classes-and-methods).
+
+## 5.7 — Hierarchical and concurrent state machines
+
+A flat machine can grow awkward when several states share transition rules. Suppose walking, running and attacking all respond to stun and death. Repeating the same rules in each implementation invites drift.
+
+### Hierarchical state machines
+
+A hierarchical state machine (HSM) groups related modes under a broader mode.
+
+```text
+Alive
+    Mobile
+        Walk
+        Run
+    Combat
+        Windup
+        Recovery
+    Stunned
+Dead
+```
+
+The active configuration might be `Alive / Combat / Windup`. A death event handled by `Alive` can transition to `Dead` regardless of the active leaf. A stun event can be handled at the appropriate shared level.
+
+A hierarchy is semantic, not merely a folder structure or node arrangement. Implementations need rules for propagating events, entering a default child, and exiting and entering paths.
+
+For a transition from Walk to Windup, assuming the diagram above:
+
+1. Exit Walk.
+2. Exit Mobile.
+3. Keep Alive active.
+4. Enter Combat.
+5. Enter Windup.
+
+The common ancestor remains active. A transition to Dead exits every active level under Alive and then Alive itself. Self-transitions need their own policy: ignore, restart or internal transition.
+
+### A lightweight alternative to a full HSM
+
+A parent controller can enforce shared rules before updating a leaf machine. This is often sufficient when the hierarchy has only two levels.
+
+```gdscript
+func _physics_process(delta: float) -> void:
+    if not health.is_alive():
+        enter_dead_mode_once()
+        return
+    if stun.is_active():
+        update_stunned(delta)
+        return
+    locomotion.tick(delta)
+```
+
+This excerpt is architectural pseudocode in GDScript: the named components and methods are game-specific. The controller must explicitly suspend or cancel locomotion on interruption. Simply skipping ticks can freeze its countdowns until recovery, which may or may not be desired.
+
+### Concurrent state machines
+
+Not every variation belongs in one hierarchy. A character can be walking while aiming, poisoned while jumping, or reloading while crouched. Representing all combinations as named states creates a Cartesian product of possibilities.
+
+| Domain | Example states |
+| --- | --- |
+| Locomotion | Grounded, airborne, swimming |
+| Weapon | Ready, firing, reloading |
+| Awareness | Unaware, suspicious, alerted |
+
+Each machine owns its own domain. Cross-domain restrictions must have an explicit policy: a character may reload while walking but not while sprinting, for example. Use an actor-level coordinator or a capability query to resolve such restrictions. Two machines should not independently write the same velocity, animation parameter or ammunition count without an arbitration rule.
+
+### Pushdown states and temporary interruptions
+
+A stack of modes is useful when the previous mode must resume after a temporary overlay, such as a pause screen above an inventory menu. It is not always suitable for gameplay interruptions: an attack may need cancellation rather than resumption after a stun. Define whether pushing suspends, exits or retains the lower state; define whether popping resumes or reenters it.
+
+For deeper theory, see Nystrom's [State chapter](https://github.com/munificent/game-programming-patterns/blob/master/book/state.markdown). A full HSM framework is not a prerequisite for implementing ordinary character modes.
+
+## 5.8 — Transition safety, timing and interruption
+
+State bugs frequently arise from unclear transition policy rather than incorrect individual states.
+
+### One transition owner
+
+Choose a single machine or coordinator to commit transitions. States may request changes; external systems may report events; neither should overwrite the active state behind the machine's back.
+
+For a machine that receives several requests in a physics tick, define precedence:
+
+| Priority | Request |
+| --- | --- |
+| 100 | Death |
+| 80 | Forced interruption |
+| 50 | Attack completion |
+| 10 | Voluntary movement change |
+
+A pending-transition slot can retain the highest priority request and commit it at a defined point. Ties need a deterministic rule, such as first request wins. Revalidate a pending transition before committing if the facts on which it depends may have changed. This approach is not a substitute for an event queue when every request must be processed.
+
+### Stale asynchronous work
+
+A common bug occurs when a state awaits a timer, then exits before the timer completes. The suspended continuation may later resume even though the state is no longer active.
+
+```gdscript
+var _generation: int = 0
+
+func enter() -> void:
+    _generation += 1
+    var token := _generation
+    await get_tree().create_timer(0.4).timeout
+    if token != _generation:
+        return
+    completed.emit()
+
+func exit() -> void:
+    _generation += 1
+```
+
+This excerpt assumes a Node with a `completed` signal and a valid SceneTree at entry. A generation token prevents a stale continuation from committing its result; it does not cancel the timer itself. A dedicated Timer that is stopped on exit or a countdown advanced by the machine may be simpler. Also consider pause mode and whether the timer uses physics or idle processing.
+
+### Animation is not automatically the gameplay authority
+
+Godot's AnimationTree can represent animation modes and transitions, using an AnimationNodeStateMachinePlayback object. That graph solves presentation problems. Gameplay may have separate timing and legality rules.
+
+```gdscript
+@onready var playback: AnimationNodeStateMachinePlayback = \
+    $AnimationTree.get("parameters/playback")
+
+func on_attack_started() -> void:
+    playback.travel(&"Attack")
+```
+
+This assumes an active AnimationTree with the named state machine and a reachable Attack animation. If animation events determine when hits occur, explicitly specify what happens when the animation is interrupted, blended, skipped or replayed. Avoid letting both the animation and a gameplay timer independently commit the same hit.
+
+See [Using AnimationTree](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html) and the [playback API](https://docs.godotengine.org/en/stable/classes/class_animationnodestatemachineplayback.html).
+
+## 5.9 — Strategy: interchangeable behavioral policies
+
+**Intent:** Allow a caller to use interchangeable implementations of a policy without needing to know their internal algorithms.
+
+Suppose enemies choose targets. An archer prefers the closest target; an assassin prioritizes injured targets; a guard prioritizes the target attacking its protected ally. The targeting algorithm varies independently of movement and attacks.
+
+A match statement is a reasonable start for two fixed algorithms. When policies become authored content or reused across enemies, use polymorphic Resources.
+
+```gdscript title="target_policy.gd"
+class_name TargetPolicy
+extends Resource
+
+func choose(_origin: Vector2, _candidates: Array[Node2D]) -> Node2D:
+    push_error("TargetPolicy.choose must be implemented")
+    return null
+```
+
+```gdscript title="nearest_target_policy.gd"
+class_name NearestTargetPolicy
+extends TargetPolicy
+
+func choose(origin: Vector2, candidates: Array[Node2D]) -> Node2D:
+    var best: Node2D = null
+    var best_distance: float = INF
+    for candidate in candidates:
+        if not is_instance_valid(candidate):
+            continue
+        var distance := origin.distance_squared_to(candidate.global_position)
+        if distance < best_distance:
+            best_distance = distance
+            best = candidate
+    return best
+```
+
+```gdscript title="farthest_target_policy.gd"
+class_name FarthestTargetPolicy
+extends TargetPolicy
+
+func choose(origin: Vector2, candidates: Array[Node2D]) -> Node2D:
+    var best: Node2D = null
+    var best_distance: float = -1.0
+    for candidate in candidates:
+        if not is_instance_valid(candidate):
+            continue
+        var distance := origin.distance_squared_to(candidate.global_position)
+        if distance > best_distance:
+            best_distance = distance
+            best = candidate
+    return best
+```
+
+```gdscript title="targeting_component.gd"
+class_name TargetingComponent
+extends Node2D
+
+@export var policy: TargetPolicy
+
+func select_target(candidates: Array[Node2D]) -> Node2D:
+    if policy == null:
+        return null
+    return policy.choose(global_position, candidates)
+```
+
+Create a Resource of either concrete policy type in the Inspector and assign it to the component. Perception supplies the candidate list; the strategy ranks it. The example assumes candidates are already legal, living and visible where required. A strategy should not be confused with a sensor or the ultimate authority over whether an attack can occur.
+
+The chosen strategies are stateless, so sharing the same Resource between enemies is harmless provided nobody mutates its configuration. For a strategy with memory, pass per-agent context or construct an independent runtime policy instance.
+
+### Strategy versus State
+
+| Question | State | Strategy |
+| --- | --- | --- |
+| What varies? | Active mode | Algorithm or policy |
+| Who selects it? | Transition rules | Caller, configuration or decision system |
+| Does it need transitions? | Usually | Not inherently |
+| Example | Windup versus recovery | Nearest versus farthest target |
+
+A strategy can be selected dynamically while a state remains unchanged. A state may use several strategies. Neither pattern is intrinsically superior.
+
+### Lightweight strategy with Callable
+
+For simple algorithm injection, a Callable may avoid a class hierarchy.
+
+```gdscript
+func rank_targets(candidates: Array[Node2D], score: Callable) -> Node2D:
+    var best: Node2D = null
+    var best_score: float = -INF
+    for candidate in candidates:
+        if not is_instance_valid(candidate):
+            continue
+        var value: float = score.call(candidate)
+        if value > best_score:
+            best_score = value
+            best = candidate
+    return best
+```
+
+The caller must supply a valid callable with a compatible signature and finite scores. Prefer typed Resource policies when editor authoring, named implementations, configuration and stronger contracts matter. See the [Callable API](https://docs.godotengine.org/en/stable/classes/class_callable.html) and [Strategy pattern](https://refactoring.guru/design-patterns/strategy).
+
+## 5.10 — Command: representing an action as an object
+
+**Intent:** Separate the request to perform an action from its eventual execution so requests can be stored, scheduled, inspected, replayed or undone.
+
+Part 3 distinguished commands from queries and notifications. Here, Command refers specifically to representing a request as an object or value rather than simply making a method call.
+
+For a tactical game, player input and AI can produce the same command type. Neither needs to implement the actual movement rules.
+
+```text
+Player UI -----+
+               +--> MoveOrder --> Turn resolver --> Board model
+AI planner ----+
+```
+
+### A minimal tactical command
+
+The following example uses a board model with one actor and blocked cells. It is intentionally a small domain model, not a full tactics engine.
+
+```gdscript title="training_board.gd"
+class_name TrainingBoard
+extends RefCounted
+
+var position: Vector2i = Vector2i.ZERO
+var moves_left: int = 2
+var blocked: Array[Vector2i] = [Vector2i(1, 1)]
+
+func try_step(destination: Vector2i) -> bool:
+    var offset := destination - position
+    if absi(offset.x) + absi(offset.y) != 1:
+        return false
+    if moves_left <= 0 or destination in blocked:
+        return false
+    if destination.x < 0 or destination.y < 0:
+        return false
+    if destination.x >= 4 or destination.y >= 4:
+        return false
+    position = destination
+    moves_left -= 1
+    return true
+```
+
+```gdscript title="move_order.gd"
+class_name MoveOrder
+extends RefCounted
+
+var destination: Vector2i
+
+func _init(cell: Vector2i) -> void:
+    destination = cell
+
+func execute(board: TrainingBoard) -> bool:
+    return board.try_step(destination)
+```
+
+```gdscript
+var board := TrainingBoard.new()
+var pending: Array[MoveOrder] = [
+    MoveOrder.new(Vector2i(1, 0)),
+    MoveOrder.new(Vector2i(2, 0)),
+]
+for order in pending:
+    if not order.execute(board):
+        break
+assert(board.position == Vector2i(2, 0))
+assert(board.moves_left == 0)
+```
+
+The board, not the order, owns position and remaining movement. A queued order may become invalid by execution time. It is essential to revalidate then rather than rely on the state observed when the request was created.
+
+### Command objects versus Callables
+
+A Callable captures executable behavior and is suitable for short-lived in-memory operations. A structured command with explicit fields is preferable when a request needs stable identity, validation, inspection, persistence or network transmission. A Callable targeting a freed node may no longer be valid; it is not a portable replay record.
+
+For replay, record stable actor IDs, action kind, parameters, sequence numbers and any necessary simulation context. Reproducing a command sequence does not guarantee deterministic playback if the simulation uses uncontrolled randomness, physics or different content versions.
+
+## 5.11 — Undo, redo and command history
+
+Undo is a separate requirement, not an automatic property of Command. Some operations have simple inverses; others require a snapshot or a carefully designed compensating operation.
+
+For a card or tactics game, a move may update board position, trigger traps, spend points, advance a quest and reveal hidden information. Simply moving back one square is not sufficient to undo all consequences.
+
+### Inverse, delta and snapshot approaches
+
+| Approach | Example | Cost |
+| --- | --- | --- |
+| Inverse | Rotate a tile back | Requires a truly reversible action |
+| Before/after delta | Restore previous position and movement points | Must capture every changed fact |
+| Snapshot | Restore the entire puzzle model | More memory and reconstruction work |
+| Replay from checkpoint | Reexecute accepted commands | Requires reproducibility |
+
+For the isolated TrainingBoard above, an undoable step can capture only position and moves_left because those are the only facts `try_step()` changes. In a production board, expose a model-level restoration API that preserves invariants and emits the correct notifications.
+
+```gdscript title="undoable_step.gd"
+class_name UndoableStep
+extends RefCounted
+
+var _destination: Vector2i
+var _before_position: Vector2i
+var _before_moves: int
+var _applied: bool = false
+
+func _init(destination: Vector2i) -> void:
+    _destination = destination
+
+func execute(board: TrainingBoard) -> bool:
+    if _applied:
+        return false
+    _before_position = board.position
+    _before_moves = board.moves_left
+    _applied = board.try_step(_destination)
+    return _applied
+
+func undo(board: TrainingBoard) -> bool:
+    if not _applied or board.position != _destination:
+        return false
+    if board.moves_left != _before_moves - 1:
+        return false
+    board.position = _before_position
+    board.moves_left = _before_moves
+    _applied = false
+    return true
+```
+
+This example requires a history bound to one board, strict last-in-first-out undo, and no unrelated board mutations between operations. Its checks do not detect every possible intervening change; a richer model should use revisions or transactional history. Failed commands are not appended to history. After undoing, executing a new operation ordinarily discards the redo branch unless branching history is an intended feature.
+
+The engine's [UndoRedo](https://docs.godotengine.org/en/stable/classes/class_undoredo.html) can organize reversible method and property operations, especially in tools. For gameplay, decide how domain invariants, notifications and save state are preserved rather than assuming an engine history object provides transactional semantics.
+
+Further reading: Nystrom's [Command chapter](https://github.com/munificent/game-programming-patterns/blob/master/book/command.markdown).

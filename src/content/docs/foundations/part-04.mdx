@@ -1,0 +1,1327 @@
+---
+title: "Part 4 — Data and State Architecture"
+description: "Design data-driven gameplay, separate configuration from runtime state, establish persistent identity, and build reliable save and load boundaries in Godot 4."
+sidebar:
+  order: 4
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+**Volume I — Foundations · Review draft · Godot 4 / GDScript**
+
+[Part 3](../part-03/) examined how gameplay systems communicate. This chapter asks what those systems communicate about: data, state, identity and the rules governing their evolution.
+
+Imagine an RPG in which a player acquires a sword, upgrades it, gives it to a companion, completes a quest and travels to another region. The game must preserve the meaning of each of those actions even when the original scenes no longer exist. An architecture that treats the scene tree as the only representation of the world will struggle with this requirement. Conversely, a game that duplicates every piece of information in a global model and in its nodes may struggle with synchronization.
+
+By the end of this chapter, you should be able to design editor-authored definitions, independently mutable runtime models, authoritative state boundaries, stable identifiers, and a versioned persistence format. You will also learn when to use Flyweight, Prototype and derived-data caching, and when not to introduce them.
+
+:::note[Example conventions]
+The examples target single-player Godot 4 games using typed GDScript. The core case study avoids APIs exclusive to newer minor releases. Version-dependent alternatives are identified separately. Examples are illustrative and have not been executed in Godot. Architectural recommendations are synthesized guidance rather than mandatory engine rules.
+:::
+
+## 4.1 — Understanding the kinds of game data
+
+Before choosing a class or storage mechanism, identify what the information means. The word data can refer to a weapon's base damage, its current durability, a texture, a player's settings, or a record of an event that occurred an hour ago. These have different lifetimes, authorities and persistence requirements.
+
+| Category | Example | Typical representation |
+| --- | --- | --- |
+| Content definition | A sword's base damage | Resource asset |
+| Runtime state | A particular sword's durability | Entity-owned object or model |
+| Derived data | Damage after equipment bonuses | Calculation or cache |
+| Presentation state | Current animation blend | Node |
+| Session state | Quest progress | Session-owned model |
+| Application preferences | Audio volume | ConfigFile-backed settings |
+| Historical record | NPC witnessed a theft | Event or domain record |
+| Persistence snapshot | Saved inventory and flags | Versioned data document |
+
+These are semantic categories, not mutually exclusive base classes. A Resource can represent runtime state; a Node can own configuration. The important question is whether the representation matches the information's intended use.
+
+### Data versus state
+
+State is information that describes a particular situation at a particular moment. A chess game's board is state. A rule specifying how a knight moves is not normally mutable session state. An animated knight's screen position while moving is presentation state, which need not be authoritative over the board.
+
+This distinction is especially useful in turn-based games: the rules can resolve an action immediately while the visual scene spends half a second animating its result. Neither representation is wrong; they serve different purposes.
+
+### Four questions for any field
+
+| Question | Why it matters |
+| --- | --- |
+| Who may change it? | Establishes authority |
+| Who may read it? | Establishes the public contract |
+| How long must it exist? | Establishes lifetime |
+| Must it survive a restart? | Establishes persistence requirements |
+
+A field does not deserve a global location merely because multiple systems read it. It needs a well-defined owner and an appropriate way for consumers to access it.
+
+## 4.2 — Designing custom Resources
+
+**Intent:** Represent reusable, editor-authored game content without hardcoding every variation in gameplay scripts.
+
+Godot's [Resources guide](https://docs.godotengine.org/en/stable/tutorials/scripting/resources.html) explains the engine's asset model. Custom Resource classes extend that model with project-specific types. A designer can create a `.tres` file in the Inspector and supply values without modifying source code.
+
+Consider a game with twenty weapons. A script per weapon may make sense when each has unique behavior, but differences in numerical values alone do not justify separate scripts.
+
+```gdscript title="weapon_definition.gd"
+class_name WeaponDefinition
+extends Resource
+
+@export var id: StringName
+@export var display_name: String
+@export_range(0, 1000) var base_damage: int = 10
+@export_range(1, 1000) var max_durability: int = 100
+@export var icon: Texture2D
+
+func is_valid_definition() -> bool:
+    return not id.is_empty() and base_damage >= 0 \
+        and max_durability > 0
+```
+
+Create `iron_sword.tres` and `steel_sword.tres` using this type. Give each a unique ID and different values. A weapon controller can accept either definition without knowing which asset it received.
+
+```text
+WeaponDefinition (script: content schema)
+    ├── iron_sword.tres (id: iron_sword)
+    └── steel_sword.tres (id: steel_sword)
+```
+
+The script defines the shape of the content. The files supply the content. Runtime behavior interprets it.
+
+### Editor workflow
+
+1. Create the script extending Resource and give it a `class_name`.
+2. Create a new Resource of that type using the FileSystem dock or an exported property.
+3. Populate its fields and save it as an external `.tres` asset if it should be reusable.
+4. Assign it to an exported typed property or load it through a catalog.
+5. Validate meaningful constraints before relying on it during gameplay.
+
+Export annotations improve authoring but are not a comprehensive runtime validation system. For example, an export range guides Inspector input but does not prevent arbitrary script assignments.
+
+### Stored versus ordinary properties
+
+`@export` normally makes a property editor-visible and stored. `@export_storage` stores it without exposing it in the normal Inspector. An ordinary script variable is not automatically a stored Resource property. Choose intentionally; not every implementation detail should become part of a serialized asset.
+
+Custom Resources intended for editor construction or duplication should not require mandatory constructor parameters. Prefer defaults and validation. See [GDScript exports](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_exports.html) and the [Resource API](https://docs.godotengine.org/en/stable/classes/class_resource.html).
+
+## 4.3 — Data-driven design and behavioral configuration
+
+Data-driven design moves decisions about content out of hardcoded implementation branches and into authored data. It does not mean eliminating code or putting an entire programming language into JSON.
+
+A straightforward enemy implementation might use a `match` statement on enemy type to select health and movement speed. With many enemies, that creates an expanding central list of cases. A definition can instead hold those properties, alongside a reference to a scene or configurable behavior.
+
+```gdscript title="enemy_definition.gd"
+class_name EnemyDefinition
+extends Resource
+
+@export var id: StringName
+@export var scene: PackedScene
+@export var max_health: int = 100
+@export var speed: float = 80.0
+@export var loot_ids: Array[StringName] = []
+```
+
+A factory or spawner can accept the definition and construct an enemy. The scene handles its structure, the definition describes its tuning, and the runtime instance handles its current situation.
+
+### Data can select behavior
+
+Consider an interaction system with doors, levers and NPCs. Instead of adding a new conditional branch for each object, an interaction definition can contain requirements and effects.
+
+```gdscript title="flag_store.gd"
+class_name FlagStore
+extends RefCounted
+
+signal flag_changed(id: StringName, value: bool)
+
+var _flags: Dictionary = {}
+
+func has_flag(id: StringName) -> bool:
+    return bool(_flags.get(id, false))
+
+func set_flag(id: StringName, value: bool) -> void:
+    if has_flag(id) == value:
+        return
+    _flags[id] = value
+    flag_changed.emit(id, value)
+```
+
+```gdscript title="interaction_requirement.gd"
+class_name InteractionRequirement
+extends Resource
+
+func is_met(_flags: FlagStore) -> bool:
+    push_error("Requirement must implement is_met")
+    return false
+```
+
+```gdscript title="has_flag_requirement.gd"
+class_name HasFlagRequirement
+extends InteractionRequirement
+
+@export var flag_id: StringName
+
+func is_met(flags: FlagStore) -> bool:
+    return flags.has_flag(flag_id)
+```
+
+```gdscript title="interaction_effect.gd"
+class_name InteractionEffect
+extends Resource
+
+func apply(_flags: FlagStore) -> void:
+    push_error("Effect must implement apply")
+```
+
+```gdscript title="set_flag_interaction_effect.gd"
+class_name SetFlagInteractionEffect
+extends InteractionEffect
+
+@export var flag_id: StringName
+@export var value: bool = true
+
+func apply(flags: FlagStore) -> void:
+    flags.set_flag(flag_id, value)
+```
+
+```gdscript title="interaction_definition.gd"
+class_name InteractionDefinition
+extends Resource
+
+@export var requirements: Array[InteractionRequirement] = []
+@export var effects: Array[InteractionEffect] = []
+
+func can_execute(flags: FlagStore) -> bool:
+    for requirement in requirements:
+        if requirement == null or not requirement.is_met(flags):
+            return false
+    return true
+
+func execute(flags: FlagStore) -> bool:
+    if not can_execute(flags):
+        return false
+    for effect in effects:
+        if effect == null:
+            return false
+    for effect in effects:
+        effect.apply(flags)
+    return true
+```
+
+An authored lever can set `gate_open`; a gate can require that flag. Neither needs a custom script simply to refer to a different flag. The Resource subclasses contain rule implementations; their fields select the rule's parameters; the FlagStore owns actual state.
+
+This example validates missing effects before applying any, but it does not implement rollback, prevent reentrancy or guarantee atomic execution of arbitrary effects. More complex interactions should be resolved by an explicit coordinator that can validate the entire operation and determine when notifications are published.
+
+:::tip[Separate rule from context]
+A requirement should normally describe what must be true, not remember whether it was true the last time it was checked. Pass the current context into evaluation. That permits the same definition to be used in different sessions and tests.
+:::
+
+### When not to make behavior data-driven
+
+If only one boss has a complex, bespoke mechanic, a dedicated script may be more understandable than a generalized rule interpreter. If you introduce nested conditions, loops, variables and custom expressions into an asset format, you may be building a second programming language. Prefer GDScript until the authoring need justifies that cost.
+
+## 4.4 — Configuration versus runtime state
+
+Part 1 introduced the distinction; here we turn it into a repeatable design.
+
+```gdscript title="weapon_instance.gd"
+class_name WeaponInstance
+extends RefCounted
+
+signal durability_changed(current: int)
+
+var _definition: WeaponDefinition
+var _durability: int
+
+func _init(definition: WeaponDefinition) -> void:
+    _definition = definition
+    _durability = definition.max_durability
+
+func get_definition() -> WeaponDefinition:
+    return _definition
+
+func get_durability() -> int:
+    return _durability
+
+func use() -> bool:
+    if _durability <= 0:
+        return false
+    _durability -= 1
+    durability_changed.emit(_durability)
+    return true
+```
+
+```text
+WeaponInstance A ──┐
+                   ├── WeaponDefinition: iron_sword
+WeaponInstance B ──┘
+
+A durability: 99       B durability: 100
+Shared max durability: 100
+```
+
+The definition and instance have different reasons to change. Balance adjustments modify the definition; gameplay modifies an instance. The runtime owner can expose methods to enforce its own rules.
+
+The example assumes validated, non-null definitions and a convention that definitions remain unchanged during play. Returning a Resource does not make it immutable. If you implement live tuning, define how changes affect existing instances; for example, whether a reduction in maximum durability clamps the current value immediately.
+
+### Three legitimate models
+
+| Model | Useful when |
+| --- | --- |
+| Definition plus RefCounted instance | State survives scene replacement or needs isolated tests |
+| Definition plus Node-owned fields | State belongs exclusively to an active entity |
+| Independent mutable Resource per instance | Editor-configured or Resource-serialized state is deliberately required |
+
+Do not introduce a separate model simply because a scene has a few mutable fields. A projectile's remaining lifetime can remain in its script. Extract a model when it needs independent lifetime, testing, multiple presentations or meaningful persistence.
+
+## 4.5 — Resource sharing, copying and aliasing
+
+Under normal cached loading, a Resource path can resolve to an existing in-memory object. Two references to the same `.tres` therefore do not imply two independent copies. The exact loading policy is configurable through [ResourceLoader](https://docs.godotengine.org/en/stable/classes/class_resourceloader.html).
+
+### Assignment is not copying
+
+```gdscript
+var first: WeaponDefinition = preload("res://items/iron_sword.tres")
+var second: WeaponDefinition = first
+assert(first == second)
+```
+
+Changing `second.base_damage` changes the object referenced by `first`. This does not automatically write changes to the `.tres` file, but all users of the object may observe the change in memory.
+
+### Duplication strategies
+
+| Mechanism | Meaning and caution |
+| --- | --- |
+| Assignment | Same referenced object |
+| `duplicate()` | Copies stored properties; nested references can remain shared |
+| `duplicate(true)` | Requests deeper duplication; exact nested Resource behavior depends on engine version and property rules |
+| `resource_local_to_scene` | Requests scene-local duplication during scene instantiation |
+| Explicit constructor or copy method | Application decides precisely which data to share or copy |
+
+The [Resource API](https://docs.godotengine.org/en/stable/classes/class_resource.html) describes current duplication rules. Godot 4.5 and later also expose `duplicate_deep()` with a choice of subresource duplication policy; older releases do not. In particular, do not assume the current treatment of Resources inside arrays or dictionaries applies to early Godot 4 versions. Consult the version matching your project and test the resulting reference graph.
+
+Scene-local Resources are useful for a material that each scene instance must animate independently, or for intentionally instance-local configuration. Setting the flag after instances have already been created does not retroactively separate them.
+
+### Container aliasing
+
+Arrays and dictionaries can also be shared by reference. Returning an internal collection directly can allow callers to bypass mutation rules.
+
+```gdscript
+var _item_ids: Array[StringName] = []
+
+func get_item_ids() -> Array[StringName]:
+    return _item_ids.duplicate()
+```
+
+A shallow copy is sufficient here because the elements are value-like IDs. A collection containing mutable objects would still expose those objects. Even deep container copying is not a universal object-graph clone. Prefer explicit snapshot construction at important boundaries.
+
+### Practical experiment
+
+Create two scenes using a shared Resource. Print whether their references compare equal. Change a field in one, observe the other, then repeat with scene-local configuration and with separate runtime instances. Add a nested Resource to expose any assumptions about copying. Record what your installed Godot version actually does.
+
+## 4.6 — Flyweight
+
+**Intent:** Share the expensive or repeated portion of an object's information while keeping instance-specific information separate.
+
+In traditional pattern terminology, intrinsic state can be shared; extrinsic state belongs to a particular use. A forest containing thousands of trees might share meshes, textures and species definitions while storing each tree's position and health independently.
+
+Godot already makes many assets shareable. You often obtain the essential architectural benefit without implementing a dedicated flyweight factory.
+
+| Shared definition | Per-instance data |
+| --- | --- |
+| Card art, name, cost, rules | Card ID, owner, temporary modifiers |
+| Enemy mesh, base statistics | Position, health, target |
+| Dialogue text and conditions | Visited nodes, conversation progress |
+
+### Worked card example
+
+```gdscript title="card_definition.gd"
+class_name CardDefinition
+extends Resource
+
+@export var id: StringName
+@export var title: String
+@export var energy_cost: int = 1
+@export var artwork: Texture2D
+```
+
+```gdscript title="card_instance.gd"
+class_name CardInstance
+extends RefCounted
+
+var instance_id: String
+var definition: CardDefinition
+var cost_modifier: int = 0
+
+func _init(id: String, data: CardDefinition) -> void:
+    instance_id = id
+    definition = data
+
+func get_cost() -> int:
+    return maxi(0, definition.energy_cost + cost_modifier)
+```
+
+Two copies of the same card share the card definition, but one can be discounted without changing the other. Their identity is not the same simply because their definition ID is equal.
+
+### When to use and when not to use
+
+Use it when repeated content has a genuinely shareable portion or when definition/instance separation improves correctness. Avoid manually interning every small object purely for theoretical memory benefits. Sharing data does not eliminate the cost of thousands of Nodes or render calls; for rendering large sets of similar meshes, investigate MultiMesh and profile representative workloads separately.
+
+Further reading: Robert Nystrom, [Flyweight](https://gameprogrammingpatterns.com/flyweight.html), and Godot's [MultiMesh](https://docs.godotengine.org/en/stable/classes/class_multimesh.html).
+
+## 4.7 — Prototype and template-based construction
+
+**Intent:** Construct new objects from existing templates rather than encoding each concrete variant in its own construction routine.
+
+A PackedScene provides a natural template-based construction mechanism. Calling `instantiate()` creates a node hierarchy from the stored scene. This is similar in purpose to Prototype, although it is not necessarily cloning a live object and all its current state.
+
+```gdscript
+const GUARD_SCENE := preload("res://actors/guard.tscn")
+
+func spawn_guard(parent: Node2D, local_position: Vector2) -> void:
+    var guard := GUARD_SCENE.instantiate() as Node2D
+    guard.position = local_position
+    parent.add_child(guard)
+```
+
+The position in this example is relative to the supplied parent. If you instead supply a world position, convert it to the parent's coordinate space or place the node after tree insertion with appropriate initialization ordering.
+
+A data-driven factory may choose a PackedScene from an EnemyDefinition, assign runtime parameters, and then insert it into the tree. The factory solves selection and assembly; the template provides the reusable structure. Neither must be a global service.
+
+### Copying a live object
+
+Sometimes the requirement really is to clone a runtime model, such as a summoned copy of a card. Define the semantics explicitly:
+
+```gdscript
+func copy_card(source: CardInstance, new_id: String) -> CardInstance:
+    var copy := CardInstance.new(new_id, source.definition)
+    copy.cost_modifier = source.cost_modifier
+    return copy
+```
+
+Should the copy retain temporary effects, ownership, damage, history, or its old identity? The answer is a game rule, not something the engine can infer from a generic `duplicate()` call.
+
+:::caution[Template versus snapshot]
+A template creates an object according to its authored defaults. A snapshot restores a particular object's past state. Using the same mechanism for both can accidentally reset progress or duplicate identity.
+:::
+
+Further reading: [Prototype](https://gameprogrammingpatterns.com/prototype.html) and [PackedScene](https://docs.godotengine.org/en/stable/classes/class_packedscene.html).
+
+## 4.8 — Authoritative state and invariants
+
+A single source of truth does not mean one enormous GameState object. It means one clearly designated authority for each fact.
+
+In an RPG, inventory owns item possession; quest progress owns quest completion; a relationship model owns NPC attitudes. A quest can ask inventory whether a key exists without maintaining another independently writable copy of that fact.
+
+```gdscript title="item_inventory.gd"
+class_name ItemInventory
+extends RefCounted
+
+signal quantity_changed(id: StringName, quantity: int)
+
+var _quantities: Dictionary = {}
+
+func quantity(id: StringName) -> int:
+    return int(_quantities.get(id, 0))
+
+func add(id: StringName, amount: int) -> bool:
+    if id.is_empty() or amount <= 0:
+        return false
+    _quantities[id] = quantity(id) + amount
+    quantity_changed.emit(id, quantity(id))
+    return true
+
+func remove(id: StringName, amount: int) -> bool:
+    if amount <= 0 or quantity(id) < amount:
+        return false
+    var remaining := quantity(id) - amount
+    if remaining == 0:
+        _quantities.erase(id)
+    else:
+        _quantities[id] = remaining
+    quantity_changed.emit(id, remaining)
+    return true
+```
+
+The inventory establishes a rule: stored quantities are positive, and absent items have quantity zero. Every mutation goes through the owner. UI, quests and equipment systems may observe or request changes but must respect this contract.
+
+This example intentionally omits capacity, maximum stack size, numeric overflow protection and item validation against a catalog. Those are appropriate additions when required; they do not belong to a UI widget or unrelated manager.
+
+### Ownership can be delegated
+
+An inventory can delegate individual stack behavior to stack objects while still owning the invariant that a stack belongs to one inventory. Ownership is a logical contract, not a requirement that every field live in one script.
+
+### Cross-system invariants
+
+Suppose purchasing an item requires both deducting gold and adding an item. Neither the currency model nor inventory alone owns the entire transaction. A shop or purchase resolver must establish a policy: validate both operations, commit them consistently, and report the outcome.
+
+For simple synchronous code, prevalidation plus a known non-failing commit can suffice. If callbacks can change conditions, or commits can fail, introduce an explicit batch/transaction mechanism. Merely delaying a signal does not make multiple mutations atomic.
+
+## 4.9 — Queries, snapshots and reactive presentation
+
+A model owns state; a view presents a projection of that state. The projection may cache formatted text or an animated number but should not become a second independent gameplay authority.
+
+```gdscript title="inventory_count_label.gd"
+class_name InventoryCountLabel
+extends Label
+
+var _inventory: ItemInventory
+var _item_id: StringName
+
+func bind_inventory(inventory: ItemInventory, id: StringName) -> void:
+    if is_instance_valid(_inventory):
+        if _inventory.quantity_changed.is_connected(_on_quantity_changed):
+            _inventory.quantity_changed.disconnect(_on_quantity_changed)
+    _inventory = inventory
+    _item_id = id
+    _inventory.quantity_changed.connect(_on_quantity_changed)
+    _refresh()
+
+func _refresh() -> void:
+    text = str(_inventory.quantity(_item_id))
+
+func _on_quantity_changed(id: StringName, _amount: int) -> void:
+    if id == _item_id:
+        _refresh()
+```
+
+Binding synchronizes current state immediately; the signal handles subsequent changes. The model does not know the label exists. This builds on the observer and lifecycle guidance in [Part 3](../part-03/).
+
+### Live references versus snapshots
+
+| Representation | Appropriate use |
+| --- | --- |
+| Live model reference | A HUD that must always display current health |
+| Value or read-only convention | A consumer needs one scalar or ID |
+| Independent snapshot | Saving, replay, debugging or previewing a transaction |
+| Derived view model | Presentation requires combined or formatted data |
+
+For example, a card-game AI evaluating a hypothetical turn must not mutate the real board while considering its options. It can construct an independent simulation state, perform a pure calculation or use reversible operations with carefully defined semantics. Copying the visible scene is generally unnecessary.
+
+## 4.10 — Derived data and the Dirty Flag pattern
+
+**Intent:** Avoid repeating an expensive calculation when its source data has not changed.
+
+A character's final attack value may depend on equipment, traits and temporary buffs. Storing a second mutable attack value that every subsystem adjusts independently creates drift. Compute it from authoritative inputs first. If profiling shows the computation is costly and requested frequently, cache it with explicit invalidation.
+
+```gdscript title="attack_statistics.gd"
+class_name AttackStatistics
+extends RefCounted
+
+var _base_attack: int = 10
+var _bonuses: Dictionary = {}
+var _dirty: bool = true
+var _cached_attack: int = 0
+
+func set_base_attack(value: int) -> void:
+    _base_attack = value
+    _dirty = true
+
+func set_bonus(source_id: StringName, amount: int) -> void:
+    _bonuses[source_id] = amount
+    _dirty = true
+
+func remove_bonus(source_id: StringName) -> void:
+    if _bonuses.erase(source_id):
+        _dirty = true
+
+func get_attack() -> int:
+    if _dirty:
+        var total := _base_attack
+        for amount in _bonuses.values():
+            total += int(amount)
+        _cached_attack = maxi(0, total)
+        _dirty = false
+    return _cached_attack
+```
+
+The key to correctness is invalidation. Every mutation of a relevant input must make the cached result stale. If bonus values are mutable objects exposed elsewhere, the implementation would require additional invalidation mechanisms.
+
+| Strategy | Strength | Cost |
+| --- | --- | --- |
+| Recalculate on demand | Simple, reliable | Repeated work |
+| Eager recomputation | Always current | Work on each mutation |
+| Dirty flag | Combines multiple changes before a read | Invalidation bugs |
+
+Do not save the cache as authoritative state. Rebuild it from its inputs after loading. For a small sum like this example, a direct calculation is likely preferable; the example demonstrates the technique rather than a measured performance improvement.
+
+Further reading: [Dirty Flag](https://gameprogrammingpatterns.com/dirty-flag.html).
+
+## 4.11 — Game session and world-state lifetimes
+
+Consider a game consisting of a main menu, a town, a dungeon and a battle scene. Which information survives each transition?
+
+```text
+Main (application shell)
+├── Menus
+├── Session (active playthrough)
+│   ├── Session models (RefCounted references)
+│   ├── WorldContainer
+│   │   └── Current level
+│   └── Session HUD
+└── Application services
+```
+
+If Main remains in the tree while WorldContainer replaces its child level, session models remain alive. If the entire current scene is replaced, those models survive only if something outside that scene continues to retain them. Godot does not give an object session lifetime merely because its class is named GameSession.
+
+| Lifetime | Examples | Reset trigger |
+| --- | --- | --- |
+| Application | Settings, platform integration | Application restart or settings reset |
+| Session | Inventory, quest flags, campaign RNG | New game or successful save load |
+| Level | Local spawners, transient encounters | Level unload |
+| Entity | Health, local behavior | Entity destruction |
+| Operation | Attack context, temporary selection | Operation completion |
+
+### World state without live nodes
+
+A door that has been unlocked must remain unlocked when its level is unloaded and revisited. Storing the only copy of that fact in the door Node cannot meet the requirement. Instead, the session can keep persistent world facts by stable ID. A door scene reconstructs its presentation from that state when it enters the active world.
+
+```text
+Door interaction → WorldState.set_unlocked(door_id)
+                         ↓
+                  unlocked_changed
+                         ↓
+                   Door presentation
+
+Level reload → WorldState.is_unlocked(door_id) → initial presentation
+```
+
+Not every entity needs to exist as a runtime model outside its level. Keep only the facts that are required to persist or simulate. A decorative crate that resets on level entry may need no persistent record at all.
+
+### Avoid global state dumping grounds
+
+A session root may own references to several focused models. Avoid turning it into a single dictionary that every script can freely modify. The separation between ownership and access established in earlier chapters still applies.
+
+## 4.12 — Persistent identity
+
+Identity answers a different question from equality. Two swords of the same type can have different histories and owners. Two NPC nodes recreated at different times may represent the same persistent character.
+
+| Identifier | Identifies | Save-game suitability |
+| --- | --- | --- |
+| Definition ID | Content type such as `iron_sword` | Good with stable naming policy |
+| Instance ID | Particular sword or NPC | Good if persistent and unique |
+| NodePath | Location in a scene hierarchy | Fragile across restructuring |
+| Object instance ID | Current engine object | Not a persistent game ID |
+| Resource UID | Engine asset identity | Useful for asset references, not entity identity |
+
+Godot's [ResourceUID](https://docs.godotengine.org/en/stable/classes/class_resourceuid.html) serves asset reference management. Your game's domain identifiers have different semantics, even if you choose to associate them with engine assets.
+
+### Authored and generated IDs
+
+Authored entities can use meaningful IDs such as `town.north_gate`. Dynamically created entities need a generation policy. A session-local monotonic counter is sufficient for many single-player games if the counter is saved, restored and never reused while existing IDs can still be referenced. Across independent save branches, IDs may collide; this is acceptable if branches never merge. Otherwise use a broader namespace or collision-resistant scheme.
+
+```gdscript title="session_id_allocator.gd"
+class_name SessionIdAllocator
+extends RefCounted
+
+var _next_id: int = 1
+
+func allocate() -> String:
+    var id := "item_%d" % _next_id
+    _next_id += 1
+    return id
+
+func get_next_id() -> int:
+    return _next_id
+```
+
+A production restore method must validate the saved counter and ensure it is beyond all allocated IDs. Prefer representing very large integers as decimal strings in JSON, which does not preserve arbitrary 64-bit integers exactly through floating-point parsing.
+
+### Renaming and deletion
+
+Treat content IDs like a public persistence contract. Changing `iron_sword` to `sword_iron` may break existing saves. Keep an alias or migrate old records. If content is removed, choose explicitly between replacement, recovery with warnings, or rejecting an incompatible save. Never silently substitute an unrelated asset.
+
+## 4.13 — Catalogs and reference resolution
+
+A content catalog maps stable IDs to authored definitions. It is not necessarily an Autoload or service locator. A loader, factory or session can receive the catalog explicitly.
+
+```gdscript title="weapon_catalog.gd"
+class_name WeaponCatalog
+extends RefCounted
+
+var _definitions: Dictionary = {}
+
+func register(definition: WeaponDefinition) -> bool:
+    if definition == null or not definition.is_valid_definition():
+        return false
+    if _definitions.has(definition.id):
+        push_error("Duplicate weapon ID: %s" % definition.id)
+        return false
+    _definitions[definition.id] = definition
+    return true
+
+func find(id: StringName) -> WeaponDefinition:
+    return _definitions.get(id) as WeaponDefinition
+```
+
+A composition root can load known definitions and register them once. Fail setup if registration fails rather than silently overwriting a duplicate. Consumers use the catalog to resolve references, not to retrieve arbitrary unrelated services.
+
+### Why not persist asset paths everywhere?
+
+Paths can work in a small prototype. But content moves when a project is reorganized, and several asset variants may represent one gameplay concept. An explicit ID allows a catalog or migration to map that concept to its current asset. This is an additional abstraction with real maintenance cost, so use it when long-lived references matter.
+
+### Cross-reference graphs
+
+An NPC record might reference a faction, family members and memories. Save references as IDs rather than recursively serializing the complete NPC objects. Restore all identities first, then resolve relationships in a second pass. This accommodates cycles such as two NPCs referring to each other and lets you detect missing references explicitly.
+
+## 4.14 — Serialization as an architectural boundary
+
+Serialization translates a runtime representation into a format that can be stored or transmitted. Persistence determines what should be kept and when. The two are related but not equivalent.
+
+```text
+Live models → explicit snapshot → encoding → storage
+Live models ← validated reconstruction ← decoding ← storage
+```
+
+The persistence format is a contract between versions of your game. It need not mirror your current classes or scene hierarchy. A player save may contain a quest ID and progress number even if tomorrow's implementation uses several new internal objects.
+
+| Format | Useful for | Caveats |
+| --- | --- | --- |
+| JSON | Inspectable, portable save records | Manual type conversion and schema validation |
+| ConfigFile | Settings and small section/key data | Less suitable for complex domain graphs |
+| ResourceSaver / ResourceLoader | Trusted Godot-native assets and controlled data | Engine and script coupling; cache and trust considerations |
+| Variant binary via FileAccess | Godot-specific structured data | Compatibility, inspectability and object-deserialization risks |
+| Custom binary | Specialized large or performance-sensitive workloads | More implementation and tooling cost |
+
+Start with a readable format unless a measured requirement demands something else. Do not deserialize untrusted objects or executable content. Godot's FileAccess Variant-reading API includes an object-deserialization option; leave it disabled for untrusted data. A user-editable Resource file is not equivalent to a validated plain-data document.
+
+Sources: [Saving games](https://docs.godotengine.org/en/stable/tutorials/io/saving_games.html), [FileAccess](https://docs.godotengine.org/en/stable/classes/class_fileaccess.html), [ResourceSaver](https://docs.godotengine.org/en/stable/classes/class_resourcesaver.html), [ConfigFile](https://docs.godotengine.org/en/stable/classes/class_configfile.html).
+
+### Encode meaning explicitly
+
+JSON does not natively represent Godot vectors, colors, Resource references or StringName types. Convert them to documented primitives. For instance, a position can be stored as an object with `x` and `y` numeric fields. Encode references as stable IDs. On load, verify types and ranges before creating Godot values.
+
+Avoid treating successful parsing as proof that the save is valid. A syntactically correct document can still contain missing IDs, negative inventory quantities or an unsupported schema version.
+
+## 4.15 — Snapshots, versioning and migrations
+
+A useful persistence document records a format version and the state needed to recreate the game. It need not record every detail in memory.
+
+```json
+{
+  "schema_version": 2,
+  "world": {"level_id": "town", "unlocked_doors": ["town.north_gate"]},
+  "inventory": [{"definition_id": "iron_sword", "quantity": 1}],
+  "quests": {"find_the_key": "completed"}
+}
+```
+
+A schema version is independent of the game's marketing version. Increment it when the meaning or structure of persisted data changes incompatibly. You might release several game updates without changing the save schema.
+
+### Migration example
+
+Suppose version 1 named its gold field `coins`, while version 2 calls it `gold`. A migration transforms data before models consume it.
+
+```gdscript title="save_migrations.gd"
+class_name SaveMigrations
+extends RefCounted
+
+const CURRENT_VERSION: int = 2
+
+static func migrate(raw: Dictionary) -> Dictionary:
+    var data := raw.duplicate(true)
+    var version: Variant = data.get("schema_version")
+    if not (version is int or version is float):
+        return {}
+    if version != 1 and version != CURRENT_VERSION:
+        return {}
+    if version == 1:
+        if not data.has("coins") or data.has("gold"):
+            return {}
+        data["gold"] = data["coins"]
+        data.erase("coins")
+        data["schema_version"] = 2
+    return data
+```
+
+This standalone example illustrates one migration. The integrated case study later uses its own versioned schema. An empty dictionary signals failure here because a valid save always contains a version. Larger systems should return a structured result carrying errors and warnings.
+
+A migration is not a replacement for validation. The migrated document still requires checks for invalid values and references. Keep fixtures for every supported historical schema. Reject newer unsupported versions rather than guessing their semantics.
+
+### What to save
+
+Save authoritative facts and necessary reconstruction inputs, not incidental implementation state. For example, store whether a quest is complete, not the current color of its UI badge. Do store presentation state if the design requires resuming a cinematic at an exact moment; the distinction follows requirements, not a blanket prohibition.
+
+## 4.16 — Safe save and load workflows
+
+A robust save operation is more than calling `JSON.stringify()` on a dictionary. Establish a consistency point: after a turn resolves, after a transaction commits, or at another moment when the invariants of all participating models hold.
+
+### Write workflow
+
+1. Capture a detached snapshot of authoritative state.
+2. Validate or encode it using the persistence contract.
+3. Write to a temporary file in the same destination directory.
+4. Check write errors and close the file.
+5. Publish the completed file using a platform-appropriate replacement strategy; retain a last-known-good backup when warranted.
+6. Report success only once the chosen publication operation succeeds.
+
+A temporary file reduces the chance that a failed write destroys the only valid save. It does not by itself guarantee atomic replacement or durability after power loss. Filesystem and platform behavior matters. Never delete the only valid save as a prerequisite to writing its replacement.
+
+### Read workflow
+
+1. Read with a reasonable size limit.
+2. Decode and check parsing errors.
+3. Identify and migrate supported historical schemas.
+4. Validate shape, types, values, identifiers and cross-record invariants.
+5. Build candidate models without disturbing the active session.
+6. Swap the session only after successful reconstruction.
+7. Rebind presentation and notify consumers that a session has loaded.
+
+This staging approach avoids a common failure: clearing the current game and discovering halfway through that a save cannot be restored.
+
+### Suppress intermediate gameplay events deliberately
+
+Restoring an inventory of ten items should not necessarily trigger ten acquisition quests, sounds or achievements. Construction from a snapshot is not the same semantic action as acquiring items through play. Use dedicated restore constructors or batch restore operations, then emit a meaningful session-level completion notification.
+
+:::caution[Autosave and asynchronous work]
+If you move serialization or disk work to another thread, capture a detached snapshot on the state-owning thread first. Do not casually access the active scene tree or concurrently mutate shared Resources. A save that spans multiple frames can mix different moments unless the snapshot boundary is explicit.
+:::
+
+See [Godot thread-safe APIs](https://docs.godotengine.org/en/stable/tutorials/performance/thread_safe_apis.html) for engine restrictions. The case study uses synchronous IO for simplicity.
+
+## 4.17 — Randomness, reproducibility and simulation state
+
+Randomness is also state. A procedural dungeon, shuffled deck or NPC decision sequence can depend on a random stream. Calling a global random function from unrelated systems may change the sequence consumed by gameplay.
+
+```gdscript
+var combat_rng := RandomNumberGenerator.new()
+var loot_rng := RandomNumberGenerator.new()
+
+func initialize_randomness(session_seed: int) -> void:
+    combat_rng.seed = hash("combat:%d" % session_seed)
+    loot_rng.seed = hash("loot:%d" % session_seed)
+```
+
+Separate streams prevent an additional loot roll from advancing the combat stream. This is useful for reproducible tests, not a guarantee of deterministic cross-platform simulation.
+
+To resume a sequence partway through, preserve the generator state rather than merely reseeding it. If saving both seed and state, restore the seed first because assigning it changes the internal state. Encode 64-bit values losslessly, for example as validated decimal strings. Only restore states actually obtained from a generator.
+
+The [RandomNumberGenerator documentation](https://docs.godotengine.org/en/stable/classes/class_randomnumbergenerator.html) warns that its algorithm is an implementation detail. Do not assume saves or replays reproduce identical random streams after an engine upgrade. For a long-lived procedural world, you may need to save generated outcomes or version your own generator.
+
+### Events versus snapshots
+
+A snapshot records what is true now. An event log records what happened. Replaying commands or events to reconstruct a world can be valuable for debugging or turn-based replays, but requires stable semantics, deterministic processing and compatible history. Most single-player games should start with snapshots rather than full event sourcing.
+
+## 4.18 — Integrated case study: persistent adventure state
+
+This case study combines the preceding ideas in a small RPG-style interaction sandbox. It is intentionally not an inventory framework or a complete game. The player can collect stackable items and unlock a named door. Those facts survive level replacement and save/load.
+
+### Requirements and ownership
+
+| Fact | Authority | Persisted? |
+| --- | --- | --- |
+| Item name and icon | ItemDefinition asset | No; resolve by ID |
+| Item possession | AdventureState | Yes |
+| Door unlocked | AdventureState | Yes |
+| Door animation | Door presentation | No |
+| Current save path | Save service / caller | Not part of domain model |
+
+For the bounded example, AdventureState owns both inventory and door flags. This lets it enforce the rule that unlocking consumes a key in one operation. A larger game could separate these models and use a transaction coordinator instead.
+
+```text
+ItemDefinition assets → ItemCatalog
+                           ↓
+SessionHost → AdventureState ← Door / pickup commands
+                   ↓
+            state_changed → HUD and doors
+                   ↓
+           snapshot ↔ AdventureSave ↔ user:// file
+```
+
+### Step 1 — Author content
+
+```gdscript title="adventure_item_definition.gd"
+class_name AdventureItemDefinition
+extends Resource
+
+@export var id: StringName
+@export var display_name: String
+@export var icon: Texture2D
+```
+
+```gdscript title="adventure_catalog.gd"
+class_name AdventureCatalog
+extends RefCounted
+
+var _items: Dictionary = {}
+
+func register(item: AdventureItemDefinition) -> bool:
+    if item == null or item.id.is_empty() or _items.has(item.id):
+        return false
+    _items[item.id] = item
+    return true
+
+func contains(id: StringName) -> bool:
+    return _items.has(id)
+
+func find(id: StringName) -> AdventureItemDefinition:
+    return _items.get(id) as AdventureItemDefinition
+```
+
+Create two `.tres` files, one with ID `gate_key` and another with ID `potion`. They use AdventureItemDefinition. The catalog is assembled once and treated as read-only once gameplay starts.
+
+### Step 2 — Implement the authoritative model
+
+```gdscript title="adventure_state.gd"
+class_name AdventureState
+extends RefCounted
+
+signal state_changed
+
+const MAX_QUANTITY: int = 9999
+const GATE_ID: String = "town.north_gate"
+const KEY_ID: StringName = &"gate_key"
+
+var _catalog: AdventureCatalog
+var _items: Dictionary = {}
+var _unlocked: bool = false
+
+func _init(catalog: AdventureCatalog) -> void:
+    _catalog = catalog
+
+func quantity(id: StringName) -> int:
+    return int(_items.get(id, 0))
+
+func is_gate_unlocked() -> bool:
+    return _unlocked
+
+func add_item(id: StringName, amount: int) -> bool:
+    if not _catalog.contains(id) or amount <= 0:
+        return false
+    if amount > MAX_QUANTITY - quantity(id):
+        return false
+    _items[id] = quantity(id) + amount
+    state_changed.emit()
+    return true
+
+func unlock_gate() -> bool:
+    if _unlocked or quantity(KEY_ID) < 1:
+        return false
+
+    var remaining := quantity(KEY_ID) - 1
+    if remaining == 0:
+        _items.erase(KEY_ID)
+    else:
+        _items[KEY_ID] = remaining
+    _unlocked = true
+
+    # Publish only after both facts are consistent.
+    state_changed.emit()
+    return true
+
+func snapshot() -> Dictionary:
+    var items: Dictionary = {}
+    for id in _items:
+        items[String(id)] = _items[id]
+    return {
+        "schema_version": 1,
+        "items": items,
+        "unlocked_doors": [GATE_ID] if _unlocked else []
+    }
+
+static func from_snapshot(
+    catalog: AdventureCatalog,
+    data: Dictionary
+) -> AdventureState:
+    var version: Variant = data.get("schema_version")
+    if not (version is int or version is float) or version != 1:
+        return null
+
+    var items: Variant = data.get("items")
+    var doors: Variant = data.get("unlocked_doors")
+    if not items is Dictionary or not doors is Array:
+        return null
+
+    var candidate := AdventureState.new(catalog)
+    for raw_id in items:
+        if not raw_id is String:
+            return null
+        var id := StringName(raw_id)
+        if not catalog.contains(id):
+            return null
+        var amount: Variant = items[raw_id]
+        if not (amount is int or amount is float):
+            return null
+        if not is_finite(float(amount)):
+            return null
+        if amount < 1 or amount > MAX_QUANTITY:
+            return null
+        if float(amount) != floor(float(amount)):
+            return null
+        candidate._items[id] = int(amount)
+
+    if doors.size() > 1:
+        return null
+    if doors.size() == 1:
+        if not doors[0] is String or doors[0] != GATE_ID:
+            return null
+        candidate._unlocked = true
+
+    return candidate
+```
+
+This model establishes several contracts. Only registered IDs enter inventory. Quantities are bounded positive integers. Unlocking is not repeatable and consumes exactly one key. The notification is emitted after both changes. Restoration creates a new candidate and emits no acquisition events. The snapshot contains only new containers and primitive values.
+
+The schema supports exactly one door, intentionally. The list representation leaves room for a future version with more doors, but version 1 rejects anything beyond its declared domain. There is no requirement that an unlocked door imply zero keys; the player could have acquired additional keys afterward.
+
+### Step 3 — Implement a bounded persistence adapter
+
+```gdscript title="adventure_save.gd"
+class_name AdventureSave
+extends RefCounted
+
+const MAX_BYTES: int = 1024 * 1024
+
+static func write_snapshot(path: String, state: AdventureState) -> Error:
+    var text := JSON.stringify(state.snapshot(), "  ")
+    if text.to_utf8_buffer().size() > MAX_BYTES:
+        return ERR_INVALID_DATA
+    var file := FileAccess.open(path, FileAccess.WRITE)
+    if file == null:
+        return FileAccess.get_open_error()
+    file.store_string(text)
+    file.flush()
+    var result := file.get_error()
+    file.close()
+    return result
+
+static func read_snapshot(path: String, catalog: AdventureCatalog) -> AdventureState:
+    var file := FileAccess.open(path, FileAccess.READ)
+    if file == null:
+        return null
+    if file.get_length() > MAX_BYTES:
+        file.close()
+        return null
+    var text := file.get_as_text()
+    file.close()
+
+    var parser := JSON.new()
+    if parser.parse(text) != OK:
+        return null
+    if not parser.data is Dictionary:
+        return null
+    return AdventureState.from_snapshot(catalog, parser.data)
+```
+
+:::caution[Persistence boundary of this example]
+This adapter writes directly to its supplied path. For the exercise, supply a disposable test path such as `user://adventure_test.json`, not a valuable save. A production writer should stage and publish a temporary file, preserve a backup, report detailed errors, and test replacement behavior on its supported platforms. Section 4.16 describes that workflow. This deliberately small adapter does not claim crash-safe saving.
+:::
+
+The adapter depends on the model's snapshot contract, not the scene tree. The model does not need to know the file format's storage path. JSON parsing, schema validation and model construction are separate steps.
+
+### Step 4 — Bind a door view
+
+```gdscript title="adventure_gate.gd"
+class_name AdventureGate
+extends Node2D
+
+@export var closed_visual: CanvasItem
+@export var open_visual: CanvasItem
+
+var _state: AdventureState
+
+func bind_state(state: AdventureState) -> void:
+    if is_instance_valid(_state):
+        if _state.state_changed.is_connected(_refresh):
+            _state.state_changed.disconnect(_refresh)
+    _state = state
+    _state.state_changed.connect(_refresh)
+    _refresh()
+
+func interact() -> bool:
+    return _state.unlock_gate() if _state != null else false
+
+func _refresh() -> void:
+    var unlocked := _state.is_gate_unlocked()
+    closed_visual.visible = not unlocked
+    open_visual.visible = unlocked
+```
+
+This view represents the gate using two visual nodes, with no collision behavior included. If you add a collision shape and change it during a physics callback, respect Godot's deferred physics mutation constraints. Do not let collision become the authoritative unlocked flag.
+
+### Step 5 — Assemble the sandbox
+
+```gdscript title="adventure_session_host.gd"
+class_name AdventureSessionHost
+extends Node
+
+@export var item_definitions: Array[AdventureItemDefinition] = []
+@export var gate: AdventureGate
+
+var _catalog := AdventureCatalog.new()
+var _state: AdventureState
+
+const TEST_PATH: String = "user://adventure_test.json"
+
+func _ready() -> void:
+    if gate == null:
+        push_error("Assign a gate")
+        return
+    for item in item_definitions:
+        if not _catalog.register(item):
+            push_error("Invalid or duplicate item definition")
+            return
+    if not _catalog.contains(&"gate_key"):
+        push_error("Missing gate_key definition")
+        return
+    _replace_state(AdventureState.new(_catalog))
+
+func _replace_state(state: AdventureState) -> void:
+    _state = state
+    gate.bind_state(_state)
+
+func collect_key() -> void:
+    if _state != null:
+        _state.add_item(&"gate_key", 1)
+
+func interact_with_gate() -> void:
+    if _state != null:
+        gate.interact()
+
+func new_game() -> void:
+    if _state != null:
+        _replace_state(AdventureState.new(_catalog))
+
+func save_test_game() -> void:
+    if _state == null:
+        return
+    var error := AdventureSave.write_snapshot(TEST_PATH, _state)
+    if error != OK:
+        push_error("Save failed: %s" % error)
+
+func load_test_game() -> void:
+    if _state == null:
+        return
+    var candidate := AdventureSave.read_snapshot(TEST_PATH, _catalog)
+    if candidate == null:
+        push_error("Invalid or missing save")
+        return
+    _replace_state(candidate)
+```
+
+Create this scene with a SessionHost root, an AdventureGate child, and two child visual nodes for the gate. Assign the exported visual references, the gate reference and the item definitions. Connect five test buttons to the host's public methods. The scene needs no Autoload. A real level manager would bind a newly instantiated gate to the current state when entering its level, and similarly rebind HUD observers whenever the session changes.
+
+### Expected behavior
+
+| Operation | Key count | Gate unlocked |
+| --- | --- | --- |
+| New game | 0 | No |
+| Interact | 0 | No |
+| Collect key | 1 | No |
+| Save | 1 | No |
+| Interact | 0 | Yes |
+| Interact again | 0 | Yes |
+| Load | 1 | No |
+| Interact | 0 | Yes |
+| Save, restart and load | 0 | Yes |
+
+Try editing the saved quantity to `-1`, changing the ID to an unknown item, or replacing the file with malformed JSON. The active session should not be replaced when loading fails. The model should not emit collection notifications during restoration.
+
+### What this example intentionally does not solve
+
+There is no permanent pickup record, so the test button can grant multiple keys. A real one-time pickup would need its own persistent ID and consumed flag, updated together with the inventory grant. There are no equipment instances, quests, migrations beyond version rejection, level transition controller, or production-safe file publication. These are separate requirements, not missing pieces that must all be implemented before using the basic architecture.
+
+## 4.19 — Testing data architecture
+
+Models that do not need a scene tree are convenient to test with ordinary GDScript. The following small smoke test can run inside a temporary Node's `_ready()` or be adapted to a testing framework. It uses the case-study classes.
+
+```gdscript
+func test_adventure_round_trip() -> void:
+    var key := AdventureItemDefinition.new()
+    key.id = &"gate_key"
+    var catalog := AdventureCatalog.new()
+    var registered := catalog.register(key)
+    assert(registered)
+    var state := AdventureState.new(catalog)
+    var opened_without_key := state.unlock_gate()
+    assert(not opened_without_key)
+    var added := state.add_item(key.id, 1)
+    assert(added)
+    var opened := state.unlock_gate()
+    assert(opened)
+    assert(state.quantity(key.id) == 0)
+    var restored := AdventureState.from_snapshot(catalog, state.snapshot())
+    assert(restored != null)
+    assert(restored.is_gate_unlocked())
+    assert(restored.quantity(key.id) == 0)
+    var malformed := state.snapshot()
+    malformed["items"] = {"gate_key": -1}
+    assert(AdventureState.from_snapshot(catalog, malformed) == null)
+```
+
+Assertions are development-time checks; do not place essential production side effects inside assertion expressions. A testing framework provides better reporting, isolation and automated execution for a growing project.
+
+### Test categories
+
+| Category | Example failure to detect |
+| --- | --- |
+| Isolation | One weapon's durability changes another's |
+| Invariants | Removing more items than owned succeeds |
+| Identity | Duplicate IDs silently overwrite records |
+| Round trip | Saving and loading changes semantic state |
+| Migration | Historical fixture cannot be restored |
+| Malformed input | Negative or fractional quantity accepted |
+| Lifecycle | Level reload resets persistent progress |
+| Notification | Load triggers acquisition achievements |
+| Cache | Derived attack remains stale after bonus removal |
+
+Test the semantic equivalence of restored state, not necessarily byte-for-byte equality of files. Ordering of keys or formatting may change without changing the meaning. Also test real exported builds and platform-specific storage behavior before releasing a persistence feature.
+
+## 4.20 — Architectural anti-patterns and decision reference
+
+| Anti-pattern | Consequence | Better starting point |
+| --- | --- | --- |
+| Mutating shared definitions during play | Cross-instance state leaks | Definition plus instance |
+| Global dictionary for all gameplay facts | Hidden writers and weak invariants | Focused models |
+| Saving every node property | Fragile schema and incidental state | Explicit snapshot |
+| Using display names as IDs | Localization and renaming break references | Stable domain IDs |
+| Loading directly into active state | Failed load corrupts session | Validate candidate first |
+| Replaying normal gameplay on restore | Unwanted rewards and side effects | Restore-specific construction |
+| Caching every calculation | Stale data and extra complexity | Compute first, profile later |
+| Treating all events as durable history | Expanding logs and replay complexity | Save required facts |
+| Using asset paths as entity IDs | Asset restructuring breaks progress | Persistent instance identifiers |
+| Generic content interpreter too early | A second language to maintain | Resources and ordinary scripts |
+
+### Representation decision guide
+
+```text
+Is this reusable authored content?
+    Yes → Resource definition, scene template, or imported asset
+    No  → Does it describe a particular runtime instance?
+              Yes → Node-owned state or RefCounted model
+              No  → Is it derived from other authoritative facts?
+                        Yes → Calculate; cache only when justified
+                        No  → Identify its actual semantic role
+
+Must the fact survive a scene transition?
+    Yes → Place authority outside the replaced scene
+
+Must the fact survive application restart?
+    Yes → Include it in a versioned snapshot or settings store
+
+Can several instances safely share it?
+    Yes → Share definition; do not share incidental mutable state
+```
+
+### Choosing a storage mechanism
+
+| Need | Start with |
+| --- | --- |
+| Author new enemies in Inspector | Custom Resources |
+| Maintain current encounter health | Entity model or Node |
+| Hold cards independently of their visual nodes | RefCounted models |
+| Share immutable card artwork | Resource references |
+| Resolve item definitions from saves | Content catalog |
+| Save user volume preferences | ConfigFile |
+| Save campaign state | Explicit versioned snapshot |
+| Restore procedural randomness | Saved outcomes or compatible RNG state |
+
+## 4.21 — Practical exercises
+
+### Exercise A — Definition and instance laboratory
+
+**Objective:** Understand sharing and independent state. Create two weapons from one definition. Modify durability separately, then deliberately mutate a shared field to observe aliasing. Repeat with a nested Resource and examine duplication behavior in your Godot version.
+
+Acceptance criteria:
+
+- Two weapon instances share the definition but not their current durability.
+- You can explain which reference changed in the deliberate aliasing experiment.
+- A new weapon type requires a new asset, not a new weapon controller.
+- You can state why blindly duplicating the entire object graph is unnecessary.
+
+### Exercise B — Data-driven interaction toy
+
+**Objective:** Separate rules from context. Build a lever and locked gate using requirement and effect Resources. Construct two independent FlagStores and run the same interaction definitions against each.
+
+Acceptance criteria:
+
+- The lever modifies only its supplied context.
+- The gate evaluates its requirement against current state.
+- Adding a second gate with a different flag does not require a new requirement script.
+- Invalid configuration is detected before an interaction applies effects.
+
+### Exercise C — Persistent adventure state
+
+**Objective:** Establish a complete save/load boundary. Implement the integrated case study, then add one one-time collectible with a persistent ID. Extend the snapshot to record its consumed state and define a migration for old saves.
+
+Acceptance criteria:
+
+- A collected item cannot be collected again after revisiting the level.
+- The collectible flag and inventory grant cannot become inconsistent through ordinary gameplay.
+- A new session starts with clean state.
+- A valid save restores both gameplay facts and presentation.
+- Malformed or incompatible saves leave the current session unchanged.
+- An older fixture migrates according to an explicitly documented default.
+
+### Exercise D — Derived data and invalidation
+
+**Objective:** Understand the cost of caching. Create a character attack calculation using base stats, equipment and buffs. First calculate directly. Then implement a dirty flag and count actual recomputations while repeatedly querying the result.
+
+Acceptance criteria:
+
+- Both implementations return the same values for identical inputs.
+- Adding, replacing and removing a bonus invalidates the cached result.
+- Repeated reads without mutations do not recompute the cache.
+- You can justify whether the cache is worth keeping for the actual workload.
+
+### Reflection questions
+
+1. Which facts are authoritative, and which are derived?
+2. Which objects are intentionally shared, and which require independent identity?
+3. What survives a level transition, a new game and an application restart?
+4. Can a caller bypass the invariant-preserving mutation methods?
+5. What would break if an asset were renamed or removed?
+6. What is the smallest snapshot that faithfully recreates the required experience?
+7. Which design choices address current requirements, and which are speculative?
+
+## 4.22 — Chapter summary
+
+| Principle | Practical implication |
+| --- | --- |
+| Classify information by meaning and lifetime | Do not choose a base class merely from the word data |
+| Author content separately from behavior | Use Resources and scene templates where appropriate |
+| Separate shared definitions from instance state | Prevent accidental cross-instance mutation |
+| Establish authority per fact | A single source of truth is not a single giant object |
+| Preserve invariants through public operations | Avoid unrestricted state mutation by consumers |
+| Use stable IDs | Distinguish content types from individual entities |
+| Persist explicit contracts | Save what matters, not every implementation detail |
+| Validate before restoring | Build candidate state before replacing active state |
+| Treat restore differently from play | Avoid replaying unintended gameplay effects |
+| Compute derived data first | Cache only when benefits justify invalidation complexity |
+| Match storage to requirements | Simple inspectable saves are often sufficient |
+
+This concludes Volume I. The first four chapters establish the building blocks, composition boundaries, communication mechanisms and state models needed to evaluate the patterns in Volume II. Patterns are not replacements for those foundations: they organize particular recurring problems within them.
+
+The next chapter, Part 5 — Behavioral Patterns, will examine how interchangeable strategies, states, commands and decision-making policies can be built on top of explicit state and dependency contracts.
+
+## 4.23 — Chapter references
+
+### Official Godot documentation
+
+| Reference | Relevant material |
+| --- | --- |
+| [Resources](https://docs.godotengine.org/en/stable/tutorials/scripting/resources.html) | Custom Resources and authoring |
+| [Resource API](https://docs.godotengine.org/en/stable/classes/class_resource.html) | Sharing, duplication and local-to-scene behavior |
+| [Godot 4.4 Resource API](https://docs.godotengine.org/en/4.4/classes/class_resource.html) | Earlier duplication semantics |
+| [Godot 4.5 Resource API](https://docs.godotengine.org/en/4.5/classes/class_resource.html) | Newer deep-duplication API |
+| [ResourceLoader](https://docs.godotengine.org/en/stable/classes/class_resourceloader.html) | Loading and cache modes |
+| [ResourceSaver](https://docs.godotengine.org/en/stable/classes/class_resourcesaver.html) | Native Resource persistence |
+| [ResourceUID](https://docs.godotengine.org/en/stable/classes/class_resourceuid.html) | Engine asset identifiers |
+| [GDScript exported properties](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_exports.html) | Editor and storage properties |
+| [PackedScene](https://docs.godotengine.org/en/stable/classes/class_packedscene.html) | Scene instantiation |
+| [Array](https://docs.godotengine.org/en/stable/classes/class_array.html) and [Dictionary](https://docs.godotengine.org/en/stable/classes/class_dictionary.html) | Container references and duplication |
+| [Saving games](https://docs.godotengine.org/en/stable/tutorials/io/saving_games.html) | Persistence examples |
+| [JSON](https://docs.godotengine.org/en/stable/classes/class_json.html) | Encoding, parsing and type considerations |
+| [FileAccess](https://docs.godotengine.org/en/stable/classes/class_fileaccess.html) | File IO and errors |
+| [ConfigFile](https://docs.godotengine.org/en/stable/classes/class_configfile.html) | Settings storage |
+| [RandomNumberGenerator](https://docs.godotengine.org/en/stable/classes/class_randomnumbergenerator.html) | Seeds, state and algorithm caveats |
+| [Thread-safe APIs](https://docs.godotengine.org/en/stable/tutorials/performance/thread_safe_apis.html) | Concurrency restrictions |
+
+### Architecture literature
+
+| Reference | Relevant material |
+| --- | --- |
+| Robert Nystrom — [Flyweight](https://gameprogrammingpatterns.com/flyweight.html) | Shared and instance-specific state |
+| Robert Nystrom — [Prototype](https://gameprogrammingpatterns.com/prototype.html) | Template-based creation |
+| Robert Nystrom — [Dirty Flag](https://gameprogrammingpatterns.com/dirty-flag.html) | Derived-data caching |
+| Gamma, Helm, Johnson and Vlissides — *Design Patterns* (1994) | Formal Flyweight and Prototype patterns |
+
+The engine documentation for Resources, version-specific duplication, save games, JSON, FileAccess and RNG was checked during drafting. The original Game Programming Patterns chapter URLs could not be retrieved during this installment and are included as established further reading. The case study, ownership recommendations and persistence schema are original illustrative designs, not prescribed Godot architectures.
