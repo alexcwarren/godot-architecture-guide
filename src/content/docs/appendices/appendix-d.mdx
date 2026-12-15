@@ -1,0 +1,585 @@
+---
+title: "Appendix D - Architectural Review Checklists"
+description: "Actionable review criteria for Godot 4 scripts, scenes, gameplay systems, persistence, testing, performance and release readiness."
+sidebar:
+  order: 4
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 2
+---
+
+Use this appendix when reviewing an implementation, preparing a feature for integration, investigating a recurring defect, or deciding whether a project is ready to release. Unlike the preceding appendices, it asks for evidence that an architectural decision works rather than simply identifying an appropriate pattern.
+
+The companion references are [Appendix A - Design Pattern Quick Reference](/godot-architecture-guide/appendices/appendix-a/), [Appendix B - Architectural Decision Guide](/godot-architecture-guide/appendices/appendix-b/), and [Appendix C - Godot Architecture Glossary](/godot-architecture-guide/appendices/appendix-c/).
+
+:::tip[Review to finish, not to perfect]
+A checklist is a way to expose consequential risks. It is not a requirement to implement every abstraction, test category or optimization described in this handbook. A small complete game with clear rules is preferable to an unfinished general-purpose framework.
+:::
+
+## D.1 - How to conduct an architectural review
+
+Choose the scope of the review first: one script, a feature, a gameplay system, or the entire application. Use only the relevant checklists. A review can take a few minutes for a small change; a save-format migration deserves more attention.
+
+Each checklist distinguishes **Core** checks (normally applicable when the responsibility exists) from **As needed** checks (triggered by actual complexity, risk or requirements). Mark items Pass, Fail, Not applicable, or Unverified. A checked box should represent evidence, not confidence alone. These are ordinary Markdown task lists; their checked state is not a persistent review record on the website.
+
+| Finding | Response |
+| --- | --- |
+| Blocker | Fix before integration or release: invalid state, data loss, a crash on a supported path, or an unplayable core loop. |
+| Important | Schedule a concrete correction: recurring bugs, fragile dependency contracts or unmet performance requirements. |
+| Deferred | Record the limitation and trigger for revisiting it; do not interrupt delivery without a reason. |
+| Not applicable | Explain briefly when the absence might otherwise be mistaken for an oversight. |
+| Unverified | Run the relevant experiment, or explicitly accept the residual risk. |
+
+A useful review outcome is a small set of actionable findings with evidence, ownership and a next step. Do not calculate an overall architecture score from the number of passed items: a single save-corruption bug can outweigh dozens of style improvements.
+
+| Review situation | Start with |
+| --- | --- |
+| New script or reusable capability | D.2–D.4 |
+| New gameplay mechanic or feature | D.5–D.9 |
+| Persistent data or scene transitions | D.10–D.11 |
+| Slow or unreliable game | D.12–D.13 |
+| Growing codebase or proposed rewrite | D.14 |
+| Milestone or release | D.15–D.17 |
+
+## D.2 - Individual script review
+
+**Purpose:** Determine whether a script has a comprehensible responsibility and an appropriate implementation type.
+
+### Core
+
+- [ ] I can explain the script's responsibility in one or two sentences without listing unrelated features.
+- [ ] Its base class is justified by its needs: scene-tree participation, configurable Resource data, independent runtime logic or another explicit reason.
+- [ ] Public methods communicate intent and preserve the rules of the state they modify.
+- [ ] Required dependencies are identifiable from types, parameters, exported properties or documented contracts.
+- [ ] Internal state is not modified arbitrarily by callers. An underscore prefix is treated as a convention, not enforced privacy.
+- [ ] Invalid inputs have a deliberate policy: rejection, clamping, diagnostic failure or another appropriate outcome.
+- [ ] Engine callbacks perform work appropriate to their lifecycle and time domain.
+- [ ] Names, types and comments explain non-obvious decisions; comments do not merely repeat the code.
+
+### As needed
+
+- [ ] Repeated calculations or allocations have been measured before introducing caches or pools.
+- [ ] A complex method can be tested independently or through a small public contract.
+- [ ] A reusable contract specifies units, valid ranges, side effects and failure behavior.
+- [ ] Tool scripts distinguish editor execution from gameplay execution.
+
+**Evidence:** Read the public interface, trace one successful operation and one invalid request, and identify every state mutation. If a script handles health, footsteps and quest rewards, ask which of those responsibilities changes independently before splitting it.
+
+**Read:** [Part 1](/godot-architecture-guide/foundations/part-01/) sections 1.3, 1.6–1.8; [Part 2](/godot-architecture-guide/foundations/part-02/) sections 2.3–2.4 and 2.14.
+
+## D.3 - Component review
+
+**Purpose:** Verify that a component represents a coherent capability rather than arbitrary fragmentation.
+
+### Core
+
+- [ ] Its responsibility, configuration, mutable state and dependencies are distinguishable.
+- [ ] It has a meaningful reason to exist separately from the entity root.
+- [ ] It does not rely on unrelated scene names or an absolute application hierarchy.
+- [ ] Parent or sibling dependencies are intentional, documented and validated where appropriate.
+- [ ] Its state is independent across entity instances unless sharing is deliberate.
+- [ ] Its owner decides entity-specific consequences that do not belong to the component itself.
+- [ ] Initialization and deactivation requirements are explicit.
+
+### As needed
+
+- [ ] Required exported references and ranges have editor warnings or equivalent validation.
+- [ ] Rebinding, replacement or removal is supported only where the game actually needs it.
+- [ ] Reuse has been verified in a second meaningful context, not merely promised by a generic class name.
+- [ ] Pooled components reset transient state, subscriptions, timers and pending work before reuse.
+
+**Evidence:** Instantiate two entities using the same component implementation; mutate one and verify the other's state is unchanged. If reuse is intended, exercise the capability in an isolated scene or model test.
+
+**Read:** [Part 2](/godot-architecture-guide/foundations/part-02/) sections 2.3–2.7, 2.14 and 2.16; [Part 6](/godot-architecture-guide/design-patterns/part-06/) sections 6.9 and 6.19.
+
+## D.4 - Entity and scene review
+
+**Purpose:** Ensure that a scene is a meaningful composition boundary and initializes reliably.
+
+### Core
+
+- [ ] The scene root exposes a usable interface without requiring consumers to navigate its internal hierarchy.
+- [ ] The root coordinates related capabilities without implementing every component's internals.
+- [ ] Internal paths and scene-unique names are scoped to the scene; external dependencies are supplied or discovered deliberately.
+- [ ] Dynamic instances receive required pre-tree configuration before `add_child()` when their initialization depends on it.
+- [ ] Cross-component integration occurs after the required local initialization. Synchronous `_ready()` ordering is not mistaken for completion of awaited work.
+- [ ] The entity's destruction, removal and restart behavior are defined.
+- [ ] Physics, collision and movement behavior have an identifiable coordinating policy.
+
+### As needed
+
+- [ ] Inherited scenes share a stable structural identity; variant behavior is composed or configured where appropriate.
+- [ ] Reparenting and re-entry do not depend on `_ready()` automatically running again.
+- [ ] Asynchronous continuations cannot mutate a retired or replaced entity.
+- [ ] A scene designed for standalone testing has the necessary test dependencies supplied explicitly.
+
+**Evidence:** Run the scene in its intended parent and in a small test fixture; rearrange an internal node if the public contract promises independence; spawn and destroy several instances.
+
+See Godot's [scene organization guidance](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html) for engine-oriented background. **Read:** [Part 2](/godot-architecture-guide/foundations/part-02/) sections 2.1, 2.8, 2.10–2.12.
+
+## D.5 - Communication and dependency review
+
+**Purpose:** Make gameplay requests, notifications and dependency relationships predictable.
+
+### Core
+
+- [ ] A request to perform mandatory work has an identifiable receiver and a meaningful success or failure contract.
+- [ ] Queries do not unexpectedly mutate authoritative state.
+- [ ] Notifications describe facts that have occurred, rather than disguising required operations as optional listeners.
+- [ ] State is valid before observers are notified.
+- [ ] Correctness does not depend on incidental signal listener order.
+- [ ] Signals, groups and Autoloads do not conceal dependencies that should be explicit.
+- [ ] Late subscribers can obtain current state independently of past notifications.
+- [ ] Subscription lifetime matches the receiver's intended activity, including when a node leaves the tree but survives.
+
+### As needed
+
+- [ ] Reentrant requests have an explicit policy: rejection, serialization, or carefully supported recursion.
+- [ ] Queued events capture enough information to remain meaningful when eventually processed.
+- [ ] Queue draining, ordering, capacity and invalidation are defined where delayed processing matters.
+- [ ] Cross-feature notifications have a deliberate scope; an old session cannot publish into a new session accidentally.
+- [ ] Circular references and callback captures have been examined for lifetime problems.
+
+**Evidence:** Trace a request from caller to authoritative mutation to observer. Repeat it with zero listeners, two listeners, a late listener and, where relevant, a listener that requests another operation. Mandatory gameplay results should remain correct.
+
+**Read:** [Part 3](/godot-architecture-guide/foundations/part-03/) sections 3.2–3.4, 3.12–3.17. Engine reference: [Using signals](https://docs.godotengine.org/en/stable/getting_started/step_by_step/signals.html).
+
+## D.6 - Data, state and identity review
+
+**Purpose:** Ensure that each gameplay fact has one authoritative owner and that data lives for the correct duration.
+
+### Core
+
+- [ ] Shared authored definitions are distinguished from mutable instance state.
+- [ ] Resources loaded from the same asset are not assumed to be independent copies.
+- [ ] Every important gameplay fact has an identifiable authority and controlled mutation path.
+- [ ] Invariants are stated in terms of gameplay, such as nonnegative quantities or exclusive card-zone membership.
+- [ ] UI and other projections read authoritative state rather than maintaining competing truth.
+- [ ] The state lifetime is explicit: application, session, world, entity or operation.
+- [ ] Returned arrays, dictionaries and objects do not accidentally permit uncontrolled mutation of internal state.
+
+### As needed
+
+- [ ] Persistent IDs are stable across reconstruction and independent of live object IDs or incidental NodePaths.
+- [ ] Content catalogs reject duplicate identifiers and handle unresolved references deliberately.
+- [ ] Copying and duplication behavior is verified for nested Resources and collections on the targeted Godot version.
+- [ ] Derived values have a clear invalidation policy and are not persisted redundantly without reason.
+- [ ] Random generator state, simulation tick and queued decisions are captured where reproducibility requires them.
+
+**Evidence:** Construct two objects sharing one definition, change one runtime instance, and inspect the other. Reconstruct a persistent entity and verify that its gameplay identity remains consistent. Attempt an invalid mutation and check that the original state survives.
+
+**Read:** [Part 4](/godot-architecture-guide/foundations/part-04/) sections 4.4–4.13 and 4.17.
+
+## D.7 - Behavioral and simulation review
+
+**Purpose:** Ensure that decisions, state transitions and simulation updates obey the game's intended rules.
+
+### Core
+
+- [ ] The current behavioral mode and the legal transitions are identifiable where modes exist.
+- [ ] One policy determines how competing actions or movement requests are resolved.
+- [ ] Selecting an intention is distinguished from validating and executing it.
+- [ ] Durations and deadlines use the intended time domain, including pause behavior.
+- [ ] Per-frame or physics-step updates use consistent units and avoid applying elapsed time twice.
+- [ ] Iteration and update order do not accidentally become gameplay rules.
+
+### As needed
+
+- [ ] State entry, exit, interruption and cleanup have defined behavior, including asynchronous completion from an obsolete state.
+- [ ] Behavior tree tasks distinguish running, success and failure; abandoned tasks are canceled appropriately.
+- [ ] Utility candidates have eligibility checks, comparable scores and a defined tie or no-candidate policy.
+- [ ] Simultaneous updates read a coherent previous state when required and commit results in a deliberate phase.
+- [ ] Spawning and removal during iteration are handled safely.
+- [ ] Catch-up, time slicing and reduced simulation fidelity have defined limits and observable gameplay consequences.
+- [ ] Replay claims are restricted to environments and workloads actually verified; fixed timesteps and seeded randomness alone do not guarantee cross-platform determinism.
+
+**Evidence:** Test every important state transition, interruption and rejected action. For simultaneous simulation, compare results after changing iteration order when order independence is promised. For AI, record eligibility, scores, selected intent and execution outcome.
+
+**Read:** [Part 5](/godot-architecture-guide/design-patterns/part-05/) sections 5.3–5.8, 5.15–5.21; [Part 7](/godot-architecture-guide/design-patterns/part-07/) sections 7.1–7.7, 7.12 and 7.19.
+
+## D.8 - Gameplay system review
+
+**Purpose:** Evaluate a complete mechanic's rules, boundaries and failure behavior before considering abstractions.
+
+### Core
+
+- [ ] Success, failure and edge-case behavior are described independently of the implementation.
+- [ ] Detection, eligibility, execution, state ownership and presentation have identifiable responsibilities.
+- [ ] Mandatory operations validate their prerequisites before committing state changes.
+- [ ] A failed operation has a defined outcome and does not leave accidental partial state.
+- [ ] Repeated requests cannot duplicate rewards, consume items twice or advance objectives illegally where duplication is forbidden.
+- [ ] User feedback reflects the actual result, not merely the requested intention.
+- [ ] The feature can be exercised in a small representative scenario.
+
+### Feature-specific checks
+
+Select only rows relevant to the system being reviewed.
+
+| System | Review question | Evidence |
+| --- | --- | --- |
+| Combat | Who owns health, attack eligibility and hit deduplication? | One attack touching the same target twice follows the intended rule. |
+| Inventory | Can quantities become negative or unique items exist in two exclusive locations? | Failed transfers leave both inventories unchanged. |
+| Equipment | Is possession, compatibility and stat invalidation checked? | Unequipping removes exactly the intended modifiers. |
+| Ability | When do costs, cooldowns and effects commit? | Interruption and insufficient resources follow documented policies. |
+| Status effect | Are stacking, refresh, expiration and removal rules explicit? | Two applications and expiration produce the intended result. |
+| Interaction | Does detecting a target differ from being eligible to interact? | Moving away or losing a key before execution rejects the action. |
+| Dialogue | Is authored content distinct from conversation and NPC knowledge? | An NPC cannot use a fact it has not learned unless the design allows it. |
+| Quest | Are progress and reward claims idempotent where required? | Repeated completion notifications do not grant extra rewards. |
+| Card game | Does each card have one valid zone, and are costs/effects ordered? | A rejected play changes neither energy nor card location. |
+| Turn system | Who can advance the turn and when? | Repeated or out-of-turn requests cannot skip actors. |
+
+**Read:** [Part 8](/godot-architecture-guide/building-games/part-08/) sections 8.1–8.18 and 8.21–8.24; [Part 7](/godot-architecture-guide/design-patterns/part-07/) sections 7.16–7.18.
+
+## D.9 - Presentation and input review
+
+### Core
+
+- [ ] Input produces gameplay intent; the authoritative system determines whether it is permitted.
+- [ ] UI displays actual state and does not implement a conflicting copy of gameplay rules.
+- [ ] UI initializes from a current snapshot as well as listening for subsequent updates.
+- [ ] Rejected commands provide useful feedback without pretending the state changed.
+- [ ] Visual and audio reactions do not accidentally award items, apply damage twice or control unrelated state.
+- [ ] Pause, menu focus and gameplay input routing are consistent with the intended experience.
+
+### As needed
+
+- [ ] Animation-driven gameplay events have explicit timing, cancellation and duplicate-event policies.
+- [ ] Rebinding a view disconnects the previous model where necessary.
+- [ ] Input mappings support the devices and remapping requirements actually promised by the game.
+- [ ] Layout, focus navigation and scaling have been checked on representative target displays.
+
+**Evidence:** Open the relevant UI after gameplay state has changed, attempt an invalid command, close and reopen it, and pause during an active interaction. Test the same gameplay command without the UI if the architecture permits.
+
+**Read:** [Part 8](/godot-architecture-guide/building-games/part-08/) sections 8.3, 8.6 and 8.19–8.20; [Part 9](/godot-architecture-guide/building-games/part-09/) section 9.15.
+
+## D.10 - Save/load and persistence review
+
+**Purpose:** Treat persistence as a boundary that may fail, not merely a way to dump runtime objects to disk.
+
+### Core (for games with persistent progress)
+
+- [ ] The saved representation contains the information needed to reconstruct gameplay, rather than relying on live object references.
+- [ ] The format has an explicit schema version and a documented supported-version policy.
+- [ ] Deserialization validates types, ranges, identifiers and cross-field invariants before accepting a candidate state.
+- [ ] Loading invalid or unsupported data leaves the active session intact, or enters a deliberate recovery flow.
+- [ ] File open, read, write and parse failures are handled without falsely reporting success.
+- [ ] Runtime objects and views are rebuilt or synchronized after loading.
+- [ ] Saving has a defined consistency boundary; partially completed gameplay operations are not accidentally captured as valid progress.
+- [ ] User-writable data is stored in an appropriate location, normally `user://`, rather than assuming the exported `res://` is writable.
+
+### As needed
+
+- [ ] Previous supported versions have migration fixtures and tests.
+- [ ] Interrupted writes have a tested recovery policy that preserves an acceptable previous generation of progress.
+- [ ] Missing or retired content IDs have an explicit migration or rejection policy.
+- [ ] Autosave and manual save operations cannot overwrite one another unpredictably.
+- [ ] Save slots and profiles are isolated from one another.
+- [ ] External or user-modified data is treated as untrusted; loading does not execute arbitrary objects or scripts.
+- [ ] The save procedure is tested on the actual export targets, including failure conditions relevant to their storage facilities.
+
+**Evidence matrix:**
+
+| Test | Expected outcome |
+| --- | --- |
+| Save, change state, load | The saved gameplay facts are reconstructed. |
+| Load malformed or truncated data | Failure is reported; current progress is not silently replaced. |
+| Load an unknown schema version | Explicit rejection or supported conversion. |
+| Load a missing content identifier | Defined migration, fallback or rejection. |
+| Start a new session after loading | No previous-session state leaks into the new game. |
+| Simulate failed or interrupted write | Recovery behavior matches the stated persistence guarantees. |
+
+A successful round trip is necessary but not sufficient. A temporary-file-and-rename workflow, for example, should not be described as guaranteeing crash durability on every platform without appropriate verification.
+
+**Read:** [Part 4](/godot-architecture-guide/foundations/part-04/) sections 4.12–4.16 and 4.19; [Part 9](/godot-architecture-guide/building-games/part-09/) sections 9.16–9.18.
+
+## D.11 - Application architecture and lifecycle review
+
+### Core
+
+- [ ] The structure of the application matches its needs; a simple scene replacement approach has not been rejected merely because more sophisticated options exist.
+- [ ] Startup establishes required services and dependencies in an understandable place.
+- [ ] Application, session and loaded-world lifetimes are distinguishable.
+- [ ] Returning to the title screen and starting a new game cannot accidentally preserve old gameplay state.
+- [ ] Every Autoload has a reason for its accessibility and lifetime. Ordinary scene-owned services remain an option.
+- [ ] Feature boundaries and public dependencies are discoverable without tracing arbitrary global lookups.
+- [ ] Scene transitions have defined success and failure behavior.
+- [ ] The actual exported game starts and can complete its core lifecycle.
+
+### As needed
+
+- [ ] Concurrent or repeated transition requests have a defined policy.
+- [ ] Background loading does not confuse resource availability with completed scene initialization.
+- [ ] Obsolete asynchronous operations cannot replace the current session or world.
+- [ ] Old worlds, subscriptions, timers and retained references are released when no longer required.
+- [ ] Platform-specific APIs are contained behind appropriate boundaries.
+- [ ] Reusable packages have deliberate dependencies, supported versions and ownership contracts.
+
+**Evidence:** Exercise the complete path from startup to new game, world change, return to title, new game and shutdown. Add loading, failure and cancellation cases if the game supports them. Inspect the Remote Scene Tree and relevant counters after repeated transitions rather than assuming that removing a visible screen destroyed all associated objects.
+
+**Read:** [Part 9](/godot-architecture-guide/building-games/part-09/) sections 9.2–9.15 and 9.20–9.24. See also Godot's [Autoloads versus regular nodes](https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html) and [project organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/project_organization.html).
+
+## D.12 - Performance and memory review
+
+**Purpose:** Identify an actual limiting workload and verify that a proposed optimization improves it without compromising correctness.
+
+### Core
+
+- [ ] The target platform, representative workload and acceptable performance are identified.
+- [ ] Measurements distinguish frame time, simulation cost, rendering cost and memory growth as appropriate.
+- [ ] The observed bottleneck is investigated before the architecture is changed.
+- [ ] Representative exported builds are tested, not only the editor or an isolated microbenchmark.
+- [ ] A proposed optimization has a before-and-after comparison under comparable conditions.
+- [ ] Gameplay correctness is verified again after optimization.
+
+### As needed
+
+- [ ] Long-running sessions and repeated load/unload cycles are checked for accumulating nodes, objects, resources or callbacks.
+- [ ] Caches have defined invalidation, capacity and ownership policies.
+- [ ] Spatial indexes are kept coherent with authoritative positions, with a reference query used to validate results.
+- [ ] Pooled objects have bounded capacity, exhaustion handling and a complete reset contract.
+- [ ] Batched rendering and hybrid simulation retain correct gameplay identity and presentation synchronization.
+- [ ] Background workers use APIs and data access supported by the engine's thread-safety rules.
+- [ ] Parallel work has explicit result ownership, synchronization, cancellation and shutdown policies.
+
+| Observation | First investigation | Possible later intervention |
+| --- | --- | --- |
+| Regular frame spikes | Correlate frame timing with simulation, loading and allocations. | Time slicing or background loading. |
+| Many repeated proximity checks | Measure query count and population scaling. | Spatial partition. |
+| Repeated unchanged derived values | Measure recomputation and identify mutation paths. | Dirty Flag. |
+| Many similar rendered objects | Inspect rendering and CPU submission costs. | MultiMesh or batching. |
+| Memory grows after every restart | Inspect retained instances and references. | Lifecycle repair; bounded caches. |
+| Script loop dominates large simulation | Measure data access and per-object overhead. | Packed data or a specialized hybrid model. |
+
+:::caution
+Do not adopt ECS, object pools, multithreading or low-level servers merely to satisfy a checklist. They are possible interventions, not architectural maturity levels.
+:::
+
+**Evidence:** Record the engine version, build type, hardware, scenario, population, measured metric and sampling method. For frame timing, inspect spikes and distributions rather than relying solely on average FPS. Compare results with the baseline and note whether the gain matters to the actual game.
+
+**Read:** [Part 7](/godot-architecture-guide/design-patterns/part-07/) sections 7.8–7.15 and 7.20–7.23; [Part 10](/godot-architecture-guide/building-games/part-10/) sections 10.16–10.21. Engine references: [Debugger panel](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/debugger_panel.html), [Thread-safe APIs](https://docs.godotengine.org/en/stable/tutorials/performance/thread_safe_apis.html).
+
+## D.13 - Testing, debugging and content review
+
+### Core
+
+- [ ] Important gameplay rules have observable expected outcomes.
+- [ ] At least the critical success and rejection paths have repeatable verification procedures.
+- [ ] State invariants and duplicate-operation behavior are tested where relevant.
+- [ ] Previously fixed consequential bugs have regression coverage or a documented reproduction procedure.
+- [ ] Debugging can identify which system owned a failed operation and why it failed.
+- [ ] Tests and test data do not accidentally modify real player progress.
+
+### As needed
+
+- [ ] Pure gameplay rules have focused unit tests; multi-system workflows have integration tests.
+- [ ] Scene tests exercise lifecycle, collisions and asynchronous behavior that pure model tests cannot verify.
+- [ ] Authored content is validated for missing references, invalid ranges, duplicate IDs and malformed relationships.
+- [ ] Randomized tests record the seed and inputs needed to reproduce failures.
+- [ ] Automated tests isolate mutable state between cases and return meaningful failure exit codes.
+- [ ] CI pins the intended engine and dependency versions and imports the project as necessary before running tests.
+- [ ] Export smoke tests run on representative target platforms.
+- [ ] Performance tests account for environmental variability rather than failing on arbitrary timing noise.
+
+### Choosing verification depth
+
+| Risk | Reasonable verification |
+| --- | --- |
+| Small visual adjustment | Inspect in the game on a relevant display. |
+| Damage formula change | Unit tests for representative values and boundaries. |
+| Item transfer change | Integration tests for successful and rejected transfers. |
+| Scene lifetime change | Repeated scene transitions and cleanup checks. |
+| Save-format change | Round-trip, migration, malformed-data and recovery tests. |
+| New AI decision policy | Controlled contexts, decision traces and playtesting. |
+
+For a disposable prototype, manual checks may be enough. For a reusable inventory model or a persistent campaign, automated regression protection is usually worth considering. A passing headless test suite does not replace testing actual input, rendering or exported builds.
+
+**Read:** [Part 10](/godot-architecture-guide/building-games/part-10/) sections 10.3–10.15; [Part 8](/godot-architecture-guide/building-games/part-08/) section 8.23. Engine reference: [Command line tutorial](https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html).
+
+## D.14 - Refactoring and abstraction review
+
+**Purpose:** Decide whether an architectural change is worth its cost and establish a safe way to make it.
+
+### Before changing the design
+
+- [ ] A real problem or committed requirement justifies the change.
+- [ ] The existing implementation's relevant behavior can be demonstrated.
+- [ ] The simplest plausible correction has been considered alongside more sophisticated patterns.
+- [ ] The proposed change has a bounded scope and a clear success condition.
+- [ ] The cost of additional classes, indirection, configuration and maintenance is acknowledged.
+- [ ] A safe incremental migration or rollback approach exists where the change is consequential.
+
+### After changing the design
+
+- [ ] Observable behavior is preserved unless a rule change was deliberately requested.
+- [ ] The original problem is demonstrably reduced or eliminated.
+- [ ] New dependencies and lifetime requirements are understandable.
+- [ ] Old implementation paths are removed when no longer needed.
+- [ ] Relevant tests, documentation and authored content are updated.
+
+| Finding | Prefer first |
+| --- | --- |
+| Two similar methods with different gameplay rules | Keep them separate until a stable common responsibility emerges. |
+| Several independent actors require identical health rules | Extract a focused capability with an explicit contract. |
+| A coordinator owns unrelated features | Delegate cohesive responsibilities incrementally. |
+| Every operation traverses an event bus | Restore explicit calls for mandatory operations where useful. |
+| A prototype is difficult to extend but still works | Add verification and refactor the limiting feature, not necessarily the whole project. |
+
+:::tip[Stopping rule]
+Stop refactoring when the stated problem is solved, relevant tests pass and the next planned feature can be implemented at acceptable cost. Architectural elegance alone is not a new requirement.
+:::
+
+**Read:** [Part 2](/godot-architecture-guide/foundations/part-02/) sections 2.16–2.17; [Part 10](/godot-architecture-guide/building-games/part-10/) sections 10.22–10.25; [Appendix B](/godot-architecture-guide/appendices/appendix-b/) sections B.15–B.16.
+
+## D.15 - Milestone and production-readiness review
+
+The appropriate release gate depends on what is being delivered. A learning prototype does not need commercial-release infrastructure. A paid game that promises persistent progress should be held to a stronger persistence and recovery standard.
+
+### Small complete game (minimum practical gate)
+
+- [ ] The game launches and its controls are discoverable.
+- [ ] The primary gameplay loop can reach its intended success or failure condition.
+- [ ] Restart or return-to-title behavior works repeatedly.
+- [ ] No known blocker prevents completion of the intended experience.
+- [ ] A playable export has been tested on the intended platform.
+- [ ] Known limitations are recorded rather than treated as reasons for indefinite redesign.
+
+### Public release (additional checks where applicable)
+
+- [ ] Exported builds include required assets and dependencies and do not rely on editor-only behavior.
+- [ ] Supported devices, display sizes, input methods and platform capabilities are verified.
+- [ ] Settings, pause, focus loss and application shutdown have suitable behavior.
+- [ ] Supported save formats, migration and recovery policies have been tested.
+- [ ] Representative workloads meet the stated performance and memory budgets.
+- [ ] Errors and diagnostics are useful without unnecessarily recording private player information.
+- [ ] Release artifacts and source revisions can be identified and reproduced to the extent the project requires.
+- [ ] Asset and dependency licensing obligations, platform requirements and other release-specific obligations have been reviewed separately.
+- [ ] A method exists to reproduce, prioritize and address consequential post-release defects.
+
+### Milestone exit record
+
+| Question | Record |
+| --- | --- |
+| What is being delivered? | Version, target platform and feature scope. |
+| What was actually tested? | Build, scenarios and results. |
+| What remains unresolved? | Known defects, unverified claims and accepted limitations. |
+| What prevents release? | Named blockers with a concrete correction. |
+| What is deliberately deferred? | Nonessential improvements and revisit triggers. |
+
+Architecture review is only one aspect of release readiness. These checks do not replace usability testing, accessibility review, security review, legal review or platform certification when those are necessary.
+
+**Read:** [Part 9](/godot-architecture-guide/building-games/part-09/) sections 9.20–9.24; [Part 10](/godot-architecture-guide/building-games/part-10/) sections 10.12, 10.24–10.26.
+
+## D.16 - Worked review: a locked-door interaction
+
+Consider a player who may open a door by possessing a key or having obtained permission from an NPC. A key is consumed only when the key-based route succeeds. A quest objective advances once when the door first unlocks. The door remains unlocked after leaving and returning to the area.
+
+Start by identifying the responsibilities and the rules, not the number of components.
+
+```text
+Interaction detector -> selected door
+Player intent -> interaction coordinator
+                      |-> evaluate requirements
+                      |-> commit inventory and door changes
+                      |-> update required quest progress
+                      |-> announce committed outcome
+                               |-> door view, UI, audio
+```
+
+One reasonable design is a session-owned model with an explicit unlock operation. A larger game may delegate inventory, requirements and quest progress to separate objects, but the operation must still have a coherent transaction boundary. Ordinary GDScript does not automatically provide rollback across those objects.
+
+| Checklist | Finding to investigate | Evidence |
+| --- | --- | --- |
+| D.3 / D.4 | Detector and door view depend on the whole level hierarchy. | Instantiate them in a test fixture and inspect dependencies. |
+| D.5 | Quest advancement depends on an incidental signal listener. | Disconnect optional observers; required quest progress should still occur. |
+| D.6 | Door truth is stored only in the scene node. | Unload and re-enter the level; verify the reconstructed door. |
+| D.8 | A second interaction consumes another key. | Unlock twice and compare inventory and quest progress. |
+| D.8 | Permission and key are both available. | Define which route takes precedence and test that policy. |
+| D.10 | Saved door and inventory values contradict the game's rules. | Try to load an invalid snapshot; verify rejection without state loss. |
+| D.13 | Rejection behavior is untested. | Attempt to unlock with neither permission nor key. |
+
+### Suggested acceptance cases
+
+| Starting state | Operation | Expected result |
+| --- | --- | --- |
+| Locked, no key, no permission | Interact | Rejected; no mutation. |
+| Locked, one key, no permission | Interact | Unlocked, key consumed, objective advanced once. |
+| Locked, no key, permission | Interact | Unlocked without consuming a key. |
+| Locked, one key, permission | Interact | Follows the explicitly selected precedence rule. |
+| Already unlocked | Interact again | No additional cost or quest reward. |
+| Unlocked, level unloaded | Re-enter | Door view reflects the persistent unlocked state. |
+
+### Example review finding
+
+```text
+Finding: Repeated unlock consumes a second key.
+Severity: Blocker for this feature.
+Evidence: With two keys, two interactions leave zero keys.
+Owner: Interaction coordinator / authoritative model.
+Correction: Reject or return an already-unlocked result
+            before any cost is committed.
+Verification: Regression test for repeated interaction.
+```
+
+This review does not require adding a global event bus, generic quest engine, or a new hierarchy of interactable base classes. Fix the violated rule first. Introduce further abstractions only when the actual variation of interactions requires them.
+
+**Read:** [Part 8](/godot-architecture-guide/building-games/part-08/) sections 8.12–8.16 and 8.21–8.22; [Appendix B](/godot-architecture-guide/appendices/appendix-b/) section B.17.
+
+## D.17 - Reusable review record
+
+Copy this record into a GitHub issue, pull request, project document or local Markdown file. For a small change, omit fields that do not add useful information.
+
+```text
+# Architecture review
+
+Scope / feature:
+Revision / engine version:
+Requirement or reason for review:
+
+State owners and lifetimes:
+Required dependencies:
+Execution / notification order:
+Key invariants:
+
+Applicable checklists:
+Verification performed:
+Results / evidence:
+
+Blockers:
+Important findings:
+Deferred improvements and revisit triggers:
+Unverified assumptions / accepted risks:
+
+Decision: Accept / Revise / Defer
+Next concrete action:
+```
+
+### Five-minute review for everyday development
+
+- [ ] I know which object owns the state being changed.
+- [ ] I know who requests the change and who must react to it.
+- [ ] I can explain initialization, execution and cleanup in the relevant scope.
+- [ ] I have verified the critical success and failure behavior.
+- [ ] The change solves a current problem without introducing unnecessary infrastructure.
+
+If these checks pass and no significant unresolved risk exists, return to building the game. Use the longer checklists when the scope or consequences justify them.
+
+## D.18 - Sources and scope
+
+These checklists synthesize the recommendations established throughout the handbook. They are not an official Godot certification scheme, a comprehensive release audit, or a universal prescription for project structure.
+
+The principal engine references used for this appendix are:
+
+| Reference | Review relevance |
+| --- | --- |
+| [Godot best practices](https://docs.godotengine.org/en/stable/tutorials/best_practices/index.html) | Architectural choices and engine-oriented organization. |
+| [Scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html) | Scene boundaries and dependency contracts. |
+| [Autoloads versus regular nodes](https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html) | Global access and lifecycle decisions. |
+| [Project organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/project_organization.html) | File and asset organization. |
+| [Using signals](https://docs.godotengine.org/en/stable/getting_started/step_by_step/signals.html) | Notification mechanisms. |
+| [Debugger panel](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/debugger_panel.html) | Runtime investigation and monitors. |
+| [Thread-safe APIs](https://docs.godotengine.org/en/stable/tutorials/performance/thread_safe_apis.html) | Concurrency and engine restrictions. |
+| [Command line tutorial](https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html) | Headless verification and automated workflows. |
+
+Consult the documentation version matching your project's Godot minor release when relying on specific API behavior. See the main chapters for implementation examples and their additional source references.
+
+The final measure of a useful architecture is whether it helps you deliver a correct, understandable game and continue developing it at an acceptable cost.
