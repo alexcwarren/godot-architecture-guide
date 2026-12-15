@@ -1,0 +1,856 @@
+---
+title: "Part 8 - Gameplay System Architecture"
+description: "Design and integrate combat, inventory, equipment, abilities, interactions, dialogue, quests, NPC behavior, input and reactive UI in Godot 4."
+sidebar:
+  order: 8
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+**Volume III - Building Complete Games · Review draft · Godot 4 / GDScript**
+
+The first seven parts established architectural tools and patterns. This chapter examines the next problem: combining those tools into features that remain understandable when they interact. A combat system is not difficult merely because it calculates damage. It becomes difficult when equipment changes damage, an ability consumes ammunition, an enemy dies, a quest advances, loot appears, and the HUD responds - without duplicating rules or relying on accidental callback order.
+
+The goal is not a universal RPG framework. It is a collection of practical architectures and a method for evolving them. Examples are deliberately small enough to understand, with explicit extension points rather than speculative infrastructure.
+
+:::note[Example conventions]
+Each named class belongs in its own GDScript file. Examples are independent unless identified as belonging to the integrated case study in Section 8.22. Names used in this chapter may overlap with examples from earlier chapters; use separate sandbox projects or rename classes when combining them. All code is illustrative and has not been executed in Godot. Recommendations are synthesized architecture guidance, not engine requirements.
+:::
+
+## 8.1 - Designing a gameplay system
+
+A gameplay system owns a coherent set of rules and coordinates operations within that domain. It is not necessarily a Node, an Autoload, or even a single class. An inventory may be a model, an equipment subsystem, a content catalog, a view, and a small number of commands. Calling all of these the inventory system is useful; making them all methods on InventoryManager is not necessarily useful.
+
+Begin with a feature statement: **the player can equip a weapon and use it to damage an enemy**. Translate it into observable rules before deciding on scripts.
+
+| Rule | Authority | Failure case |
+|---|---|---|
+| Item must be possessed | Inventory | Item unavailable |
+| Weapon must fit the slot | Equipment | Invalid slot |
+| Attack must be permitted | Action executor | Actor incapacitated |
+| Damage must respect defenses | Combat resolution | Target invalid |
+| Health must remain bounded | Health model | Invalid amount |
+| Enemy death occurs once | Health/entity lifecycle | Duplicate notification |
+
+These rules reveal boundaries. They also reveal which operations need to return success or failure and which are merely notifications. A system is finished when the rules work together, not when every possible abstraction exists.
+
+### A repeatable design procedure
+
+1. Define the player-visible behavior and failure cases.
+2. Identify authoritative facts and invariants.
+3. Decide what is authored configuration and what is mutable runtime state.
+4. Establish commands, queries and notifications at each boundary.
+5. Choose the lifetime and composition mechanism for each participant.
+6. Implement one complete vertical slice with real presentation.
+7. Add variants and extract reusable behavior only when actual requirements justify it.
+
+### A system contract
+
+For an inventory, the contract might be: item counts are nonnegative; item identifiers refer to known definitions; transfers conserve quantity; mutations occur only through inventory operations; consumers receive a notification after a successful commit. This contract is more important than whether the inventory is implemented using a Dictionary or an array of slots.
+
+## 8.2 - Models, coordinators and presentation
+
+A useful baseline separates three responsibilities, without requiring a rigid three-layer framework.
+
+```text
+Input / AI / UI
+       |
+       v
+Gameplay coordinator (use case)
+       |
+       v
+Authoritative model(s) <--- Content definitions
+       |
+       v
+Committed results / notifications
+       |
+       v
+Scene, HUD, audio, animation
+```
+
+A model owns facts and local invariants. A coordinator owns the order of a multi-system operation. A view translates those facts into something visible or audible. A physical body can itself be a model for position; do not create a duplicate logical position merely to follow a diagram.
+
+For example, an inventory model can answer whether a potion exists, while a use-item coordinator checks whether the actor can heal, consumes the potion and changes health. The HUD does not implement those rules. The HUD asks the coordinator to use the potion, then renders the outcome.
+
+| Implementation | Good fit |
+|---|---|
+| RefCounted model | Counts, quest records, card zones, logical health |
+| Resource definition | Item stats, ability rules, dialogue content |
+| Node coordinator | Session or encounter lifecycle, scene wiring |
+| Area2D / RayCast2D | Spatial detection |
+| Control | Presentation, selection and player intent |
+
+A tiny game can combine these in a single script. Separation becomes valuable when responsibilities vary independently or require independent tests. See [Godot scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html) and [Resources](https://docs.godotengine.org/en/stable/tutorials/scripting/resources.html).
+
+## 8.3 - Input abstraction and player intent
+
+Input is evidence of what a player wants, not proof that an action is legal. A button press may request an attack while a character is stunned, a dialogue is open, or a weapon is on cooldown.
+
+A simple input adapter translates physical input into gameplay requests.
+
+```gdscript title="attack_input.gd"
+class_name AttackInput
+extends Node
+
+signal attack_requested
+
+var enabled: bool = true
+
+func _unhandled_input(event: InputEvent) -> void:
+    if enabled and event.is_action_pressed("attack"):
+        attack_requested.emit()
+        get_viewport().set_input_as_handled()
+```
+
+Define `attack` in the Input Map. The actor or encounter connects the signal to a command handler that rechecks eligibility. AI can call the same handler without simulating keyboard presses. For continuous movement, polling `Input.get_vector()` in a physics update is reasonable; however, polling is not prevented by GUI event consumption. Gate continuous gameplay input explicitly when a modal menu is active.
+
+Godot offers different input propagation callbacks. Use `_gui_input()` for focused Control interactions and `_unhandled_input()` for gameplay events that should yield to UI. An application-wide input manager is not necessary for every project. See [Using InputEvent](https://docs.godotengine.org/en/stable/tutorials/inputs/inputevent.html) and [Node](https://docs.godotengine.org/en/stable/classes/class_node.html).
+
+### Context and buffering
+
+A context identifies which commands are meaningful now (exploration, combat, dialogue, menu). It need not be a new state machine if a boolean suffices. Buffer a short-lived attack intent when a player presses just before recovery ends; store its expiration and consume it once. Clear pending intents when changing actor, opening a blocking menu, or ending an encounter. A buffered command must be validated at execution time, not only when buffered.
+
+## 8.4 - Combat: detection, resolution and consequences
+
+Separate four concepts: detecting contact, describing an attack, resolving game rules, and applying the result. This allows melee hitboxes, projectiles and turn-based abilities to share rules without pretending their detection mechanisms are identical.
+
+```text
+Hitbox / projectile / tactical selection
+                |
+           Attack request
+                |
+          Damage resolver
+                |
+            Health owner
+                |
+          Damage outcome
+                |
+         Feedback and rewards
+```
+
+A collision is a spatial fact, not a verdict. It cannot determine alone whether friendly fire is permitted, an actor is invulnerable, or an attack has already hit that target. Those are gameplay policies.
+
+A small damage model can start with an explicit calculation:
+
+```gdscript title="damage_rules.gd"
+class_name DamageRules
+extends RefCounted
+
+static func resolve(raw: int, armor: int) -> int:
+    if raw <= 0:
+        return 0
+    return maxi(0, raw - maxi(armor, 0))
+```
+
+This formula deliberately permits zero damage. A game with minimum damage would encode a different policy. Do not hide a balance decision inside a generic utility function. When introducing critical hits, decide whether they multiply raw damage before or after armor, and use a seeded random source if reproduction matters.
+
+### The damage contract
+
+Distinguish attempted damage, resolved damage and actually applied damage. A blow worth 30 against a target with 5 remaining health applies only 5. Lifesteal based on actual health lost differs from lifesteal based on resolved damage. A structured result becomes useful once these distinctions matter. Until then an integer return may suffice.
+
+Death is a transition from alive to dead, not merely the condition that health equals zero. Rewards should depend on the transition, not on every call that happens to observe a dead target. Never use a death animation as the only authority for granting loot.
+
+## 8.5 - Hitboxes, hurtboxes and attack windows
+
+In real-time 2D combat, Area2D can represent hit and hurt regions; Area3D plays an analogous role in 3D. Configure collision layers and masks so only intended pairs are detected. Area overlap information is updated during physics processing, not immediately after every transform change. See [Area2D](https://docs.godotengine.org/en/stable/classes/class_area2d.html) and [Physics introduction](https://docs.godotengine.org/en/stable/tutorials/physics/physics_introduction.html).
+
+```text
+Actor (CharacterBody2D)
+  CollisionShape2D      physical movement
+  Hurtbox (Area2D)      target for attacks
+  WeaponPivot
+    Hitbox (Area2D)     attack detection
+  AnimationPlayer
+  CombatController
+```
+
+These shapes serve different purposes. The body collider controls movement; the hurtbox describes damageable regions; the hitbox describes where an attack may connect.
+
+```gdscript title="attack_window.gd"
+class_name AttackWindow
+extends RefCounted
+
+var _active: bool = false
+var _hit_ids: Dictionary = {}
+
+func begin() -> void:
+    _hit_ids.clear()
+    _active = true
+
+func end() -> void:
+    _active = false
+
+func claim_hit(target_id: StringName) -> bool:
+    if not _active or _hit_ids.has(target_id):
+        return false
+    _hit_ids[target_id] = true
+    return true
+```
+
+A combat controller calls `begin()` at the start of an attack window and `end()` when it closes. The hit callback resolves a target to its entity identity and attempts to claim it. Use one claim per actor rather than per hurtbox unless multi-part damage is intentional. Decide whether immunity consumes a claim; this implementation claims before damage resolution. For a continuous damage field, replace this policy with a per-target interval.
+
+If a hitbox remains overlapping between attacks, an enter signal alone will not detect the next swing; query overlaps during an active window or explicitly arrange detection appropriate to the mechanic. Defer collision-shape or monitoring changes when required by physics callbacks. Guard callbacks with the active-window state so deferred changes cannot create unintended hits.
+
+## 8.6 - Attack lifecycle and animation
+
+An attack typically progresses through windup, active and recovery phases. A state machine can own these transitions, while animation communicates them. An animation track may mark an active window, but interruption must close that window even if the normal animation never reaches its final key.
+
+| Phase | Gameplay policy |
+|---|---|
+| Windup | May be interrupted; usually no contact damage |
+| Active | Hit detection enabled; target claims recorded |
+| Recovery | No new attack until allowed; may buffer input |
+| Cancelled | Disable detection, invalidate delayed callbacks |
+
+Two valid timing models are simulation-authoritative (timers drive gameplay, animation follows) and animation-authored (animation markers request gameplay transitions). The latter makes visual authoring convenient but requires explicit cancellation and validation. In either model, the gameplay executor must own the legal phase transitions. `AnimationTree` is useful for presentation blending and animation state transitions; it is not automatically a replacement for an action state machine. See [Using AnimationTree](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html).
+
+An execution identifier is useful for delayed effects: increment it on each new action or cancellation, capture it before an `await`, and check it afterwards before changing state. A stale timer from a cancelled attack must not activate the next attack's hitbox.
+
+## 8.7 - Inventory architecture
+
+Inventory is a domain, not a grid of UI cells. Begin by choosing what possession means in the game.
+
+| Model | Suitable for |
+|---|---|
+| Item ID to quantity | Currency, crafting materials, identical consumables |
+| List of item instances | Unique equipment, durability, randomized attributes |
+| Slot array | Position-sensitive inventories and limited slots |
+| Grid occupancy | Spatial packing mechanics |
+
+A dictionary of counts is simpler than a slot model when position has no gameplay meaning. Do not create persistent slot identities simply because a UI displays slots.
+
+```gdscript title="item_definition.gd"
+class_name ItemDefinition
+extends Resource
+
+@export var id: StringName
+@export var display_name: String
+@export var icon: Texture2D
+@export var max_stack: int = 99
+```
+
+A definition describes content. It does not own quantity. The following model is intentionally an unbounded count inventory, so it does not implement stack limits or slot constraints.
+
+```gdscript title="count_inventory.gd"
+class_name CountInventory
+extends RefCounted
+
+signal changed
+var _counts: Dictionary = {}
+
+func quantity(id: StringName) -> int:
+    return int(_counts.get(id, 0))
+
+func add(id: StringName, count: int) -> bool:
+    if id == &"" or count <= 0:
+        return false
+    _counts[id] = quantity(id) + count
+    changed.emit()
+    return true
+
+func remove(id: StringName, count: int) -> bool:
+    if count <= 0 or quantity(id) < count:
+        return false
+    var remaining := quantity(id) - count
+    if remaining == 0:
+        _counts.erase(id)
+    else:
+        _counts[id] = remaining
+    changed.emit()
+    return true
+
+func snapshot() -> Dictionary:
+    return _counts.duplicate()
+```
+
+The catalog or caller must validate known item IDs in this simplified implementation. If the inventory contract requires known IDs, inject a catalog and reject unknown IDs at the model boundary. This example deliberately stores no scene references or icons in runtime state.
+
+### Inventory transfers
+
+A transfer is a single gameplay operation even if two inventories participate. Validate source quantity and destination capacity before changing either. In a synchronous design with no callbacks during commit, apply both mutations and then emit notifications. Simply calling public `remove()` and `add()` methods sequentially can expose intermediate state to synchronous observers or lose items if the destination rejects the addition. Design a transfer coordinator or a shared ownership model with a batch commit API when transfers become a requirement.
+
+## 8.8 - Equipment, derived statistics and item identity
+
+Equipment associates an item with a role such as main hand, off hand or armor. Decide whether equipped items remain in the inventory or move into a separate container. Both are valid, but avoid counting one item as two independently consumable possessions.
+
+```text
+ItemDefinition (shared)
+      ^
+      |
+ItemInstance (unique ID, durability)
+      ^
+      |
+Equipment slot (reference or ID)
+```
+
+If unique instances exist, an equipment slot should identify the particular instance, not only its definition. Two swords of the same type can have different durability. For interchangeable items, a simple count-based reservation may suffice.
+
+A stat calculator can take base attributes and an equipment snapshot and compute final attributes. Recompute when inputs change, or cache using the Dirty Flag pattern from Parts 4 and 7. Never permanently increase base strength on equip and attempt to reverse every possible modifier on unequip unless the game explicitly intends permanent growth. Derive the effective value from its sources.
+
+When equipping a weapon, validate ownership, slot compatibility, two-handed conflicts and any prerequisites before mutation. If replacement is allowed, decide where the old item goes and whether capacity permits that operation. Emit one completed equipment notification after the operation, not a series of ambiguous intermediate changes.
+
+## 8.9 - Items, pickups and loot
+
+A pickup is a world representation of an opportunity to acquire an item. It does not need to own the inventory implementation.
+
+```gdscript title="item_pickup.gd"
+class_name ItemPickup
+extends Area2D
+
+@export var item: ItemDefinition
+@export var count: int = 1
+var _claimed: bool = false
+
+func try_collect(inventory: CountInventory) -> bool:
+    if _claimed or item == null:
+        return false
+    _claimed = true
+    if not inventory.add(item.id, count):
+        _claimed = false
+        return false
+    queue_free()
+    return true
+```
+
+The caller determines which actors can collect this pickup and supplies their inventory. The claim flag is set before the inventory emits its synchronous notification; a second callback cannot collect it again. This is important because `queue_free()` is deferred until the end of the frame.
+
+Loot generation is distinct from acquisition. A loot table selects definitions and quantities, a spawn service creates world pickups, and an inventory accepts them when collected. Some games instead award loot directly. Choose one policy and make quest objectives reflect the correct event: enemy defeated, loot generated, or item acquired are different facts.
+
+For reproducible tests, inject a `RandomNumberGenerator` into the loot selector and set its seed. Do not reseed a generator before every roll. Save actual generated item instances when persistence requires them rather than rerolling on load.
+
+## 8.10 - Abilities: definitions, eligibility and execution
+
+An ability is a requestable gameplay operation, often with a cost, targeting policy, cooldown and effects. Start with ordinary methods for a game with a handful of abilities. Introduce data-driven definitions when designers need variants or rules that can be composed.
+
+```gdscript title="ability_definition.gd"
+class_name AbilityDefinition
+extends Resource
+
+@export var id: StringName
+@export var energy_cost: int = 0
+@export var cooldown_seconds: float = 0.0
+@export var base_damage: int = 0
+```
+
+A definition is shared; cooldown belongs to an actor's runtime ability record. A targeting preview can query eligibility but execution must validate again, particularly if time passes between selection and confirmation.
+
+```text
+Request -> validate actor -> validate target -> validate cost
+        -> reserve/commit cost -> execute -> publish outcome
+```
+
+A charge-up spell requires a policy for cost timing: spend at start, at release, or reserve until completion. Specify interruption and refund behavior before implementing the state machine. A cooldown may begin at activation or completion; neither is universally correct.
+
+Do not let ability definitions directly reach into `/root` or look up a global player. Pass an explicit execution context containing only the relevant runtime dependencies. If effects need fundamentally different contexts, use narrower contracts rather than creating an object containing every game service.
+
+## 8.11 - Status effects and modifier ownership
+
+Part 7 examined effect execution and modifier order. Here the concern is integrating them with actors, combat and presentation.
+
+A poison definition describes damage, interval and duration. An active poison record owns remaining time, source identity and stack count. The effect controller advances records and requests damage through the ordinary health boundary. The HUD reads active effects, not the internals of timers.
+
+| Policy | Example decision |
+|---|---|
+| Stacking | Replace, refresh, add stacks, or independent instances |
+| Timing | First tick immediately or after interval |
+| Expiration | Is a tick at exact expiration included? |
+| Removal | Dispel, death, encounter end, or persistence |
+| Source | Keep source ID even if source actor despawns |
+
+A tick accumulator can emit multiple ticks when a long simulation step crosses several intervals. Cap or process the backlog according to the simulation rules; silently discarding ticks changes gameplay. When iterating active effects, stage removals or additions until a safe phase so an effect cannot invalidate the collection being traversed.
+
+Stat modifiers should have stable source identifiers. Removing a buff should remove the modifiers contributed by that buff, not all modifiers with the same numeric value. Distinguish transient effects from permanent progression changes. See Part 7, Sections 7.16–7.18, for the underlying patterns.
+
+## 8.12 - Interaction systems: detection is not execution
+
+Interaction combines spatial availability, player selection, rules and consequences. A raycast may find a door, but the door's eligibility still depends on locks, quest flags or other state. A prompt describing an interaction is not authority to execute it.
+
+```text
+Detector -> candidate selection -> interaction query -> prompt
+                                      |
+                              player confirms
+                                      |
+                              validate and execute
+```
+
+An interactable can expose a focused API. The detector should not know whether it has found a merchant, door or conversation trigger.
+
+```gdscript title="interactable.gd"
+class_name Interactable
+extends Node2D
+
+func prompt() -> String:
+    return "Interact"
+
+func can_interact(_actor: Node2D) -> bool:
+    return false
+
+func interact(_actor: Node2D) -> bool:
+    return false
+```
+
+A door specialization can implement these methods using its own rules, or delegate to a session coordinator when unlocking involves inventory and persistent state. This base class uses fallback methods for compatibility across Godot 4 versions; projects on newer versions can consider abstract methods as discussed in Part 5.
+
+Candidate selection is a separate policy: nearest, most centered, highest priority, or manually selected. Define stable tie-breaking and remove invalid references when nodes disappear. Recheck range, validity and eligibility when confirming. For hold-to-interact mechanics, decide whether moving away cancels the operation.
+
+## 8.13 - Data-driven requirements and effects
+
+Many gameplay features share the shape of checking conditions and applying consequences. A door requires a key; a dialogue option requires trust; a card requires energy. This does not mean they all need a universal scripting language.
+
+```gdscript title="flag_condition.gd"
+class_name FlagCondition
+extends Resource
+
+@export var flag: StringName
+@export var expected: bool = true
+
+func evaluate(flags: Dictionary) -> bool:
+    return bool(flags.get(flag, false)) == expected
+```
+
+The condition is configuration. Its query should be side-effect free so a UI may evaluate it repeatedly. Pass a snapshot or focused query object if the Dictionary should not be mutable by the rule. A missing flag defaults to false here; if missing differs from false, encode that distinction explicitly.
+
+Effects are different: they request mutations. Prefer executing effects through an authoritative model or coordinator rather than letting each Resource modify arbitrary state. An effect can describe a planned change, and the executor can validate the complete plan before committing it.
+
+:::caution
+Checking every requirement before executing effects does not automatically make execution atomic. If a later effect can fail after an earlier one succeeds, you need a defined partial-success policy, prevalidated commit plan, or rollback. Do not label a series of arbitrary callbacks a transaction.
+:::
+
+## 8.14 - Dialogue: content graphs and conversation state
+
+A dialogue system contains at least three distinct concerns: authored content, a runtime conversation cursor, and presentation. An NPC scene should not contain a long chain of button handlers implementing every possible conversation.
+
+```text
+Dialogue graph (definitions)
+    Node ID -> speaker, text, choices, next node IDs
+Conversation session (runtime)
+    Current node ID, participant IDs, selected choice
+World state (authority)
+    Flags, relationships, inventory, quest progress
+Dialogue view
+    Text, portraits, choice buttons
+```
+
+Use stable node and choice IDs rather than array indices if content may change. A choice may have conditions controlling visibility or availability and effects applied only after confirmation. Define whether unavailable choices appear disabled with explanations or remain hidden.
+
+```gdscript title="dialogue_choice.gd"
+class_name DialogueChoice
+extends Resource
+
+@export var id: StringName
+@export var text: String
+@export var next_node_id: StringName
+@export var conditions: Array[FlagCondition] = []
+
+func is_available(flags: Dictionary) -> bool:
+    for condition in conditions:
+        if condition == null or not condition.evaluate(flags):
+            return false
+    return true
+```
+
+The runtime session resolves the next node using a graph catalog. Validate dangling IDs, duplicate choice IDs and missing entry points at content load or in editor tooling. Cycles may be intentional in dialogue, so detect unreachable nodes separately from cycles. Use an explicit terminal marker or a documented empty next ID convention.
+
+A choice command should include the current conversation node ID and selected choice ID; reject stale UI requests after the cursor advances. If the speaker disappears or a combat encounter begins, the conversation coordinator decides whether to suspend or close the session.
+
+## 8.15 - Dialogue with evolving NPC context
+
+Adaptive dialogue is best introduced in layers. First support deterministic authored branches. Then add context-sensitive selection: disposition, recent events, knowledge, role and conversation history. These facts have different owners and lifetimes.
+
+| Fact | Suggested authority |
+|---|---|
+| NPC personality | Shared definition |
+| Trust toward player | NPC relationship model |
+| Witnessed event | NPC knowledge or memory |
+| Global quest completion | Quest/session state |
+| Last displayed line | Conversation runtime or history |
+
+An NPC should not automatically know every global flag. Distinguish objective world facts from what that character knows or believes. If gossip is required, propagate an observation record with source and subject IDs; do not simply grant all NPCs read access to every private event as if they had witnessed it.
+
+A line selector can filter by eligibility, rank candidates by context, and apply a stable tie-breaker or seeded variation. Record why a line was selected to help authors understand unexpected outcomes. Avoid introducing procedural language generation when authored contextual selection already satisfies the mechanic.
+
+## 8.16 - Quest architecture: objectives, progress and rewards
+
+Quests should react to committed gameplay facts rather than infer progress from UI or scene hierarchy. A quest definition describes objectives and rewards. A quest instance owns its status and progress. A quest system routes relevant gameplay outcomes to active objectives.
+
+```text
+Committed gameplay outcome
+    -> matching active objective(s)
+    -> progress update
+    -> completion evaluation
+    -> reward claim command
+```
+
+```gdscript title="count_objective.gd"
+class_name CountObjective
+extends RefCounted
+
+var _target: int
+var _count: int = 0
+var _seen: Dictionary = {}
+
+func _init(target: int) -> void:
+    _target = maxi(1, target)
+
+func record(event_id: StringName) -> bool:
+    if event_id == &"" or _seen.has(event_id) or is_complete():
+        return false
+    _seen[event_id] = true
+    _count += 1
+    return true
+
+func is_complete() -> bool:
+    return _count >= _target
+
+func progress() -> int:
+    return _count
+```
+
+The caller filters events by objective type (for example, a particular enemy species) before recording them. The event ID must uniquely identify an occurrence within the objective's lifetime. This model is deliberately not an entire quest engine. If replay or persistence can deliver an event twice, persist deduplication information or use a monotonic event cursor with a defined delivery contract. Bound its size according to the actual workload.
+
+### Historical versus prospective objectives
+
+A quest to own three herbs can query current inventory. A quest to gather three herbs after accepting a request counts future acquisitions. A quest to have ever visited a location needs a historical fact. Choosing the wrong event model makes objectives behave incorrectly when the player completes actions out of order.
+
+Completion and reward claiming may be separate states. A quest completed twice due to duplicate signals must not grant rewards twice. Use a command that validates completed/unclaimed state and commits the reward and claim marker together.
+
+## 8.17 - NPC architecture: sensing, decisions and actions
+
+An NPC can use the same action executor as the player. Its difference is the source of intent.
+
+```text
+Sensors -> observations -> decision context
+                               |
+                       strategy / utility / BT
+                               |
+                           action intent
+                               |
+                       shared action executor
+                               |
+                       movement / combat / talk
+```
+
+Navigation is not decision-making. A navigation agent helps determine a path toward a selected destination; it does not decide whether visiting that destination is desirable. Likewise, pathfinding does not move a CharacterBody by itself. The locomotion controller applies motion and manages the physical body. See [2D navigation overview](https://docs.godotengine.org/en/stable/tutorials/navigation/navigation_introduction_2d.html).
+
+Separate the frequency of decisions from movement updates. A merchant may reevaluate its schedule once every few seconds while moving smoothly at physics frequency. A combat NPC may need more frequent reactions. Use the scheduling patterns in Part 7 when representative profiling justifies them.
+
+A selected action may become invalid: a target dies, a door closes or a conversation becomes unavailable. The executor reports failure and the decision system chooses again. Avoid a tight loop in which an impossible high-scoring action is selected every frame; include failure cooldowns or updated eligibility.
+
+## 8.18 - Time, turns and action scheduling
+
+Not all gameplay runs on wall-clock time. A turn-based encounter may advance only when an action is committed. Dialogue can pause the world while the conversation still responds to input. Buff durations may be measured in turns, simulation ticks or seconds.
+
+| Domain | Example |
+|---|---|
+| Physics time | Locomotion and hit detection |
+| Encounter turns | Card effects, poison per turn |
+| World clock | Shop schedules, travel |
+| Presentation time | Menu transitions |
+
+Do not subtract frame delta from a turn-based cooldown. An encounter controller should explicitly advance the turn and decide which actors and effects update in which phase. If a turn-ending action also defeats the final enemy, specify whether end-of-turn effects execute before checking victory.
+
+Godot's pause and process modes control engine callback behavior, but logical time must still be defined by the game. Signals can invoke methods on otherwise paused nodes, so pausing callbacks is not a complete authorization policy. See [Pausing games and process mode](https://docs.godotengine.org/en/stable/tutorials/scripting/pausing_games.html).
+
+## 8.19 - Reactive UI: present state and forward intent
+
+A view should initialize from a query, subscribe to changes, and forward user commands. Signals are not stored history, so subscribing alone cannot reconstruct a value that changed before the view existed.
+
+```gdscript title="inventory_count_label.gd"
+class_name InventoryCountLabel
+extends Label
+
+@export var item_id: StringName
+var _inventory: CountInventory
+
+func bind_inventory(model: CountInventory) -> void:
+    if _inventory != null and _inventory.changed.is_connected(_refresh):
+        _inventory.changed.disconnect(_refresh)
+    _inventory = model
+    if _inventory != null:
+        _inventory.changed.connect(_refresh)
+    _refresh()
+
+func _refresh() -> void:
+    text = str(_inventory.quantity(item_id)) if _inventory != null else "0"
+
+func _exit_tree() -> void:
+    bind_inventory(null)
+```
+
+Bind this label after constructing the inventory and bind again if the view reenters the tree. The label does not store a second authoritative quantity. If displaying an animated count, the animation value is presentation state and must converge on the model value.
+
+A button's disabled state is a helpful prediction, not a guarantee. The command handler still validates because the world can change between rendering and input. For a complex panel, a presenter or view-model can aggregate several model queries into a display snapshot; introduce it when the view otherwise becomes dominated by domain coordination.
+
+Use Godot Control containers for responsive layout rather than calculating screen positions in gameplay scripts. See [User interface](https://docs.godotengine.org/en/stable/tutorials/ui/) and [Using signals](https://docs.godotengine.org/en/stable/getting_started/step_by_step/signals.html).
+
+## 8.20 - Gameplay feedback and presentation boundaries
+
+Damage numbers, sounds, camera shake and animation should generally respond to confirmed outcomes. A miss, blocked hit and successful hit may share a request but deserve distinct feedback.
+
+A result object can carry target ID, requested damage, applied damage and outcome category. A presentation coordinator maps those facts to sound and visual effects. It should not calculate damage again. Conversely, a feedback signal should not secretly grant experience or change health.
+
+There are legitimate exceptions to model-first timing. An attack animation begins before contact, and a targeting preview exists before execution. Treat these as presentation of intent, not confirmation of success. Cancel or reconcile them when execution fails.
+
+When a target is freed immediately after death, listeners may lose access to its transform. Capture the position or other necessary presentation data in the outcome before removal. Avoid retaining an entire freed Node as an event payload if a stable identity and a position suffice.
+
+## 8.21 - Integrating systems and defining transaction boundaries
+
+Cross-system gameplay is where otherwise clean components become difficult to maintain. Consider using a key to open a door. The inventory owns keys, the world model owns lock state, the quest model owns progress and the door scene owns visual presentation. Which component decides that the operation succeeded?
+
+A use-case coordinator is a reasonable choice when several authorities must cooperate. For a small, tightly coupled domain, a single aggregate model can own the entire transaction instead. Neither requires a global manager.
+
+```text
+UnlockDoor command
+   1. Validate door and key
+   2. Commit possession and lock state
+   3. Advance any mandatory objective
+   4. Publish completed result
+   5. Optional presentation reactions
+```
+
+If objective progress is required for the transaction's correctness, do not rely on an optional subscriber that may not yet exist. If an achievement merely observes the result, a signal can be appropriate. Determine which consequences are mandatory and which are best-effort.
+
+For larger domains, explicit event queues can distribute committed facts to other systems. Document delivery order, duplicate handling and when derived state becomes visible. Do not introduce an event bus just to avoid passing a reference to an inventory.
+
+## 8.22 - Integrated case study: the guarded archive
+
+### Requirements and boundaries
+
+The player can defeat a guard, obtain a key, unlock an archive door and complete an objective by speaking to a scholar. The HUD displays health-independent encounter facts, keys, door status and quest completion. The sandbox is turnless and synchronous. There is no animation dependency, save/load, equipment grid or generic RPG framework.
+
+This example deliberately uses a single small aggregate for mutually dependent facts. As requirements grow, inventory and quest progress may become separate models with a coordinator responsible for atomic operations. For now, a single authority makes the transaction easy to inspect and test.
+
+```text
+ArchiveLab (Node, composition root)
+    ArchiveSession (RefCounted, rules and state)
+    AttackButton -> attack_guard()
+    UnlockButton -> unlock_archive()
+    TalkButton -> talk_to_scholar()
+    StatusLabel <- changed + snapshot()
+```
+
+### Authoritative session model
+
+```gdscript title="archive_session.gd"
+class_name ArchiveSession
+extends RefCounted
+
+signal changed
+
+enum Result { OK, INVALID, BLOCKED, ALREADY_DONE, BUSY }
+
+var _guard_health: int = 30
+var _keys: int = 0
+var _archive_open: bool = false
+var _quest_complete: bool = false
+var _committing: bool = false
+
+func snapshot() -> Dictionary:
+    return {
+        "guard_health": _guard_health,
+        "keys": _keys,
+        "archive_open": _archive_open,
+        "quest_complete": _quest_complete,
+    }
+
+func attack_guard(damage: int) -> Result:
+    if _committing:
+        return Result.BUSY
+    if damage <= 0:
+        return Result.INVALID
+    if _guard_health == 0:
+        return Result.ALREADY_DONE
+    _committing = true
+    _guard_health = maxi(0, _guard_health - damage)
+    if _guard_health == 0:
+        _keys += 1
+    _publish()
+    return Result.OK
+
+func unlock_archive() -> Result:
+    if _committing:
+        return Result.BUSY
+    if _archive_open:
+        return Result.ALREADY_DONE
+    if _keys == 0:
+        return Result.BLOCKED
+    _committing = true
+    _keys -= 1
+    _archive_open = true
+    _publish()
+    return Result.OK
+
+func talk_to_scholar() -> Result:
+    if _committing:
+        return Result.BUSY
+    if _quest_complete:
+        return Result.ALREADY_DONE
+    if not _archive_open:
+        return Result.BLOCKED
+    _committing = true
+    _quest_complete = true
+    _publish()
+    return Result.OK
+
+func _publish() -> void:
+    changed.emit()
+    _committing = false
+```
+
+The model rejects recursive commands during notifications. Observers can query the committed snapshot but cannot execute another command until the operation returns. This explicit policy is sufficient for this lab; a game that needs cascading effects can queue commands and process them in an explicit phase instead. No failure is expected after validation in these tiny mutations. The model does not claim to provide rollback for arbitrary extensions.
+
+### Presentation and composition
+
+```gdscript title="archive_lab.gd"
+class_name ArchiveLab
+extends Node
+
+@export var attack_button: Button
+@export var unlock_button: Button
+@export var talk_button: Button
+@export var status_label: Label
+@export var result_label: Label
+
+var _session := ArchiveSession.new()
+
+func _ready() -> void:
+    attack_button.pressed.connect(_attack)
+    unlock_button.pressed.connect(_unlock)
+    talk_button.pressed.connect(_talk)
+    _session.changed.connect(_refresh)
+    _refresh()
+
+func _attack() -> void:
+    _show_result(_session.attack_guard(10))
+
+func _unlock() -> void:
+    _show_result(_session.unlock_archive())
+
+func _talk() -> void:
+    _show_result(_session.talk_to_scholar())
+
+func _show_result(result: ArchiveSession.Result) -> void:
+    result_label.text = str(ArchiveSession.Result.keys()[result])
+
+func _refresh() -> void:
+    var state := _session.snapshot()
+    status_label.text = "Guard: %s | Keys: %s | Open: %s | Quest: %s" % [
+        state["guard_health"], state["keys"],
+        state["archive_open"], state["quest_complete"]
+    ]
+```
+
+### Assembly
+
+Create a Node root with this script and a child `Control` with a `VBoxContainer` containing three Buttons and two Labels. Assign exported references in the Inspector. Set buttons to Attack, Unlock and Talk. Run the scene. Keep all buttons enabled initially to make failure cases observable. Later, derive disabled states from the snapshot while retaining authoritative validation.
+
+| Operation | Guard HP | Keys | Open | Quest |
+|---|---:|---:|---|---|
+| Initial | 30 | 0 | No | No |
+| Unlock (blocked) | 30 | 0 | No | No |
+| Attack twice | 10 | 0 | No | No |
+| Attack third time | 0 | 1 | No | No |
+| Attack again | 0 | 1 | No | No |
+| Unlock | 0 | 0 | Yes | No |
+| Talk | 0 | 0 | Yes | Yes |
+| Talk again | 0 | 0 | Yes | Yes |
+
+### Evolving this slice
+
+Replace attack buttons with hitboxes and real actor actions, but keep the same request boundary. Replace the key count with a catalog-backed inventory when other items appear. Replace the boolean door state with a persistent entity record when levels unload. Replace the single talk action with a dialogue graph when multiple choices are needed. Extract the quest model when there are multiple quests and independent progress rules. At each stage, preserve the acceptance tests for the original slice.
+
+The purpose is not to retain ArchiveSession forever. It is to begin with a coherent transaction and extract boundaries as requirements justify them.
+
+## 8.23 - Testing gameplay systems and content
+
+Test domain invariants separately from physical integration and presentation. A model test can verify that a repeated defeat does not grant keys twice. A scene integration test verifies that the hitbox generates one attack request per target. A playtest verifies that the player understands when an attack succeeded.
+
+```gdscript title="archive_session_test.gd"
+extends Node
+
+func _ready() -> void:
+    var session := ArchiveSession.new()
+    var result := session.unlock_archive()
+    assert(result == ArchiveSession.Result.BLOCKED)
+    for i in range(3):
+        result = session.attack_guard(10)
+        assert(result == ArchiveSession.Result.OK)
+    result = session.attack_guard(10)
+    assert(result == ArchiveSession.Result.ALREADY_DONE)
+    assert(session.snapshot()["keys"] == 1)
+    result = session.unlock_archive()
+    assert(result == ArchiveSession.Result.OK)
+    assert(session.snapshot()["keys"] == 0)
+    result = session.talk_to_scholar()
+    assert(result == ArchiveSession.Result.OK)
+    assert(session.snapshot()["quest_complete"])
+    print("Archive session checks completed")
+```
+
+Run this in a debug test scene; GDScript assertions are not a release-build testing mechanism. Mutation calls are outside assertions so disabling assertions does not change which operations execute. Expand tests to include negative damage, early talk, repeated unlocking and recursive commands from a listener. A testing framework can improve reporting and automation later (Part 10).
+
+Content validation is another layer: check duplicate definition IDs, invalid references, missing dialogue targets, negative costs and impossible equipment constraints. Detect authoring errors before entering a gameplay scene whenever practical. A small catalog validator is often more valuable than a new runtime abstraction.
+
+## 8.24 - Architecture decision reference and anti-patterns
+
+| Pressure | Starting solution | Escalation when needed |
+|---|---|---|
+| Several attack sources | Shared damage operation | Structured requests and result pipeline |
+| Duplicate hits | Attack-local target set | Explicit per-target timing policy |
+| Identical items | Count dictionary | Slot or unique-instance model |
+| Equipment changes stats | Derived calculation | Cached modifier pipeline |
+| Multiple abilities | Focused commands | Configurable effects and execution states |
+| Spatial interactions | Detector and target contract | Selection policy and context model |
+| Branching dialogue | Authored graph and cursor | Context ranking and validation tooling |
+| Quest progress | Explicit fact handling | Objective registry and event processing |
+| NPC decisions | Simple policy | State, behavior tree or utility selection |
+| UI synchronization | Query plus signal | Presenter or display snapshots |
+| Multi-system mutation | Aggregate or coordinator | Explicit commit plan and event queue |
+
+Common mistakes include putting rules in animation callbacks without cancellation handling, treating inventory widgets as storage, storing runtime values in shared definitions, granting rewards from multiple observers, using a global bus for commands that need a return value, and making every NPC aware of all world facts. Another mistake is extracting a universal interaction or ability framework before one complete feature works. Keep the first slice narrow enough to finish.
+
+## 8.25 - Practical exercises
+
+### A - Combat sandbox
+
+Build one melee actor and two damageable targets. Use a hitbox, a hurtbox and a defined attack window. Acceptance: one swing cannot damage the same actor twice even if it has multiple hurtboxes; a later swing can hit again; cancelling closes the window; death fires once; health never becomes negative. Do not add equipment or AI yet.
+
+### B - Inventory and equipment
+
+Build a count inventory and a two-slot equipment model. Decide whether equipped items are reserved or moved. Acceptance: invalid equip leaves all state unchanged; switching weapons recalculates damage without permanently modifying base damage; moving an item cannot duplicate or lose quantity; HUD rebuilds correctly after reopening. Introduce unique instances only if durability is a requirement.
+
+### C - Dialogue and quests
+
+Build a three-node dialogue graph with a locked choice and one quest objective. Acceptance: unavailable choices cannot be executed even by calling the handler directly; stale choice IDs are rejected; an acquisition before quest acceptance behaves according to an explicit policy; reward claiming is idempotent. No general-purpose narrative scripting language is needed.
+
+### D - Extend the guarded archive
+
+Implement the case study, then replace the attack button with a physical interaction or player action. Extract the inventory into a model only when adding a second item. Acceptance: the original state-transition table still holds; an invalid command produces no state change; HUD is a projection of the model; a listener attempting a recursive mutation receives BUSY; the new feature introduces no new Autoload.
+
+## 8.26 - Chapter summary
+
+The fundamental skill is deciding who owns a gameplay fact, who may request a change, who coordinates cross-domain operations, and when observers may see the result. Godot's scenes and Resources support authoring, while RefCounted models, direct calls and signals provide useful domain boundaries. No pattern is mandatory merely because a game belongs to a particular genre.
+
+A complete vertical slice is the strongest architectural feedback: it exposes where rules actually interact, what state needs to persist, and which abstractions make the next feature easier. Build that slice before constructing a framework around it.
+
+## 8.27 - Chapter references
+
+### Official Godot documentation
+
+- [Scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html) - scene boundaries and dependencies.
+- [Resources](https://docs.godotengine.org/en/stable/tutorials/scripting/resources.html) - authored data and sharing.
+- [Using signals](https://docs.godotengine.org/en/stable/getting_started/step_by_step/signals.html) - reactive communication.
+- [Node](https://docs.godotengine.org/en/stable/classes/class_node.html) and [Using InputEvent](https://docs.godotengine.org/en/stable/tutorials/inputs/inputevent.html) - input and lifecycle.
+- [Area2D](https://docs.godotengine.org/en/stable/classes/class_area2d.html) and [Physics introduction](https://docs.godotengine.org/en/stable/tutorials/physics/physics_introduction.html) - detection.
+- [Using AnimationTree](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html) - animation transitions.
+- [2D navigation overview](https://docs.godotengine.org/en/stable/tutorials/navigation/navigation_introduction_2d.html) - navigation primitives.
+- [User interface](https://docs.godotengine.org/en/stable/tutorials/ui/) - Control-based views.
+- [Pausing games and process mode](https://docs.godotengine.org/en/stable/tutorials/scripting/pausing_games.html) - callback scheduling and pause.
+
+### Architectural literature and further reading
+
+- Robert Nystrom, *Game Programming Patterns*: [Command](https://gameprogrammingpatterns.com/command.html), [Observer](https://gameprogrammingpatterns.com/observer.html), [State](https://gameprogrammingpatterns.com/state.html), [Component](https://gameprogrammingpatterns.com/component.html), and [Event Queue](https://gameprogrammingpatterns.com/event-queue.html). These are theoretical references rather than Godot-specific prescriptions.
+- Gamma, Helm, Johnson and Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (1994), particularly Strategy, Mediator and Composite.
+
+The specific inventory, combat, dialogue, quest and archive designs in this chapter are original illustrative architectures. The engine documentation supports the underlying primitives; it does not prescribe these exact domain boundaries.

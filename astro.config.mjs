@@ -29,6 +29,12 @@ export default defineConfig({
 					],
 				},
 				{
+					label: 'Volume III - Building Complete Games',
+					items: [
+						{ slug: 'building-games/part-08' },
+					],
+				},
+				{
 					label: 'Starlight Guides',
 					items: [
 						// Each item here is one entry in the navigation menu.
