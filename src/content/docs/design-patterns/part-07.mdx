@@ -948,3 +948,439 @@ The server APIs use RIDs as handles. When allocating server objects directly, es
 :::caution
 Do not migrate a complete game to low-level servers or native code before identifying a representative bottleneck. Retain ordinary scenes wherever their authoring benefits exceed their measured costs.
 :::
+
+## 7.22 - Integrated case study: a neighborhood simulation laboratory
+
+**Goal:** Simulate a population of moving agents, each of which reacts to nearby agents, using a coherent position snapshot and a spatial index. The scene should remain a thin presentation and scheduling layer rather than creating a physics body for every logical entity.
+
+This is a deliberately bounded laboratory. It is not a navigation system, a collision solver, an ECS framework, or a complete flocking implementation. Agents move inside a rectangular region and steer away from nearby neighbors. They may still overlap. The value of the example is that different update and query architectures can be compared while preserving the same gameplay rules.
+
+### Architecture and ownership
+
+```text
+NeighborhoodLab (Node2D)
+    |
+    | fixed physics tick
+    v
+NeighborhoodModel (RefCounted)
+    |-- stable integer IDs
+    |-- positions and preferred directions
+    |-- SpatialGrid (derived index)
+    |-- next position buffer
+    |
+    | committed snapshot
+    v
+NeighborhoodLab._draw()
+```
+
+The model owns positions and simulation rules. The grid is a derived representation of a specific position snapshot. The view reads committed positions and draws them. Adding a new rendering method should not change simulation results.
+
+Use the `SpatialGrid` implementation from Section 7.9 unchanged. Its radius query returns logical IDs, and its rebuild operation copies the input position dictionary. For this experiment, each agent occupies one point, and all agents have the same perception radius.
+
+### Model implementation
+
+```gdscript title="neighborhood_model.gd"
+class_name NeighborhoodModel
+extends RefCounted
+
+var bounds := Vector2(700.0, 400.0)
+var speed: float = 65.0
+var radius: float = 30.0
+var separation_weight: float = 1.5
+var use_grid: bool = true
+var last_neighbor_count: int = 0
+
+var _positions: Dictionary = {}
+var _directions: Dictionary = {}
+var _ids: Array[int] = []
+var _grid := SpatialGrid.new(32.0)
+
+func initialize(count: int, seed_value: int) -> void:
+    _positions.clear()
+    _directions.clear()
+    _ids.clear()
+    last_neighbor_count = 0
+    var rng := RandomNumberGenerator.new()
+    rng.seed = seed_value
+    for id in range(maxi(count, 0)):
+        _ids.append(id)
+        _positions[id] = Vector2(
+            rng.randf_range(0.0, bounds.x),
+            rng.randf_range(0.0, bounds.y)
+        )
+        _directions[id] = Vector2.from_angle(rng.randf_range(0.0, TAU))
+
+func positions_snapshot() -> Dictionary:
+    return _positions.duplicate()
+
+func _neighbors(center: Vector2) -> Array[int]:
+    if use_grid:
+        var result := _grid.query_radius(center, radius)
+        result.sort()
+        return result
+    var result: Array[int] = []
+    for id in _ids:
+        var p: Vector2 = _positions[id]
+        if center.distance_squared_to(p) <= radius * radius:
+            result.append(id)
+    return result
+
+func step(delta: float) -> void:
+    if delta <= 0.0 or radius <= 0.0:
+        return
+    if use_grid:
+        _grid.rebuild(_positions)
+    var next_positions: Dictionary = {}
+    var next_directions: Dictionary = {}
+    last_neighbor_count = 0
+    for id in _ids:
+        var p: Vector2 = _positions[id]
+        var preferred: Vector2 = _directions[id]
+        var separation := Vector2.ZERO
+        for other in _neighbors(p):
+            if other == id:
+                continue
+            last_neighbor_count += 1
+            var other_p: Vector2 = _positions[other]
+            var offset := p - other_p
+            var distance := offset.length()
+            if distance > 0.0001:
+                separation += offset / distance * (1.0 - distance / radius)
+            else:
+                # Stable opposing directions for coincident pairs.
+                separation += Vector2.RIGHT if id < other else Vector2.LEFT
+        var direction := (preferred + separation.limit_length() * separation_weight).normalized()
+        if direction.is_zero_approx():
+            direction = preferred
+        var destination := p + direction * speed * delta
+        # Reflect the preferred direction at the boundaries.
+        if destination.x < 0.0 or destination.x > bounds.x:
+            preferred.x = -preferred.x
+        if destination.y < 0.0 or destination.y > bounds.y:
+            preferred.y = -preferred.y
+        destination.x = clampf(destination.x, 0.0, bounds.x)
+        destination.y = clampf(destination.y, 0.0, bounds.y)
+        next_positions[id] = destination
+        next_directions[id] = preferred
+    _positions = next_positions
+    _directions = next_directions
+```
+
+The assembler must keep bounds positive, speed nonnegative, radius positive and numeric configuration finite. These are laboratory assumptions rather than enforced properties. Do not change population or configuration midway through `step()`; apply those requests at a step boundary. The reflection policy clamps overshoot instead of preserving exact travel distance. That approximation is sufficient for the experiment.
+
+The important detail is that every neighbor lookup reads `_positions`, never `next_positions`. No agent gets to see another agent's newly committed position while other agents are still making their decisions. The new dictionaries become authoritative only after all agents have been evaluated.
+
+The preferred direction changes at a boundary, while the instantaneous steering direction is derived from that preference and nearby agents. If you introduce momentum later, store velocity explicitly in the model and buffer it as well.
+
+### Presentation and scheduler
+
+```gdscript title="neighborhood_lab.gd"
+extends Node2D
+
+@export_range(0, 5000) var agent_count: int = 200
+@export var simulation_seed: int = 12345
+@export var use_spatial_grid: bool = true
+
+var _model := NeighborhoodModel.new()
+var _view_positions: Dictionary = {}
+var _elapsed_usec: int = 0
+var _steps: int = 0
+
+func _ready() -> void:
+    _model.use_grid = use_spatial_grid
+    _model.initialize(agent_count, simulation_seed)
+    _view_positions = _model.positions_snapshot()
+    queue_redraw()
+
+func _physics_process(delta: float) -> void:
+    var start := Time.get_ticks_usec()
+    _model.step(delta)
+    _elapsed_usec += Time.get_ticks_usec() - start
+    _steps += 1
+    _view_positions = _model.positions_snapshot()
+    queue_redraw()
+    if _steps == 120:
+        print("mean model microseconds: ", float(_elapsed_usec) / _steps,
+            " directed neighbor matches: ", _model.last_neighbor_count)
+        _steps = 0
+        _elapsed_usec = 0
+
+func _draw() -> void:
+    draw_rect(Rect2(Vector2.ZERO, _model.bounds), Color.GRAY, false)
+    for p in _view_positions.values():
+        draw_circle(p, 3.0, Color.SKY_BLUE)
+```
+
+Create a Node2D scene and attach `neighborhood_lab.gd`. Save the model and spatial grid scripts separately with their class names. Use a viewport large enough for the 700 by 400 region. No sprites, collision shapes, input actions, or add-ons are required. The engine calls `_physics_process()` at its configured fixed cadence; keep physics tick rate and time scale unchanged during comparisons.
+
+### Experiment 1 - Prove query equivalence
+
+Before benchmarking, establish that changing the lookup algorithm does not change the rules. The brute-force query and grid query must return the same IDs for the same positions. Both enumerate candidates in sorted ID order to minimize differences caused by floating-point summation order.
+
+The following optional script runs a comparison without the presentation layer. Attach it to a separate Node scene.
+
+```gdscript title="neighborhood_equivalence.gd"
+extends Node
+
+func _ready() -> void:
+    var brute := NeighborhoodModel.new()
+    var indexed := NeighborhoodModel.new()
+    brute.use_grid = false
+    indexed.use_grid = true
+    brute.initialize(100, 12345)
+    indexed.initialize(100, 12345)
+    for tick in range(120):
+        brute.step(1.0 / 60.0)
+        indexed.step(1.0 / 60.0)
+        var expected := brute.positions_snapshot()
+        var actual := indexed.positions_snapshot()
+        if expected.size() != actual.size():
+            push_error("Population mismatch")
+            return
+        for id in expected:
+            if not actual.has(id):
+                push_error("Missing entity %s" % id)
+                return
+            var a: Vector2 = expected[id]
+            var b: Vector2 = actual[id]
+            if not a.is_equal_approx(b):
+                push_error("Mismatch at tick %s, entity %s" % [tick, id])
+                return
+        if brute.last_neighbor_count != indexed.last_neighbor_count:
+            push_error("Neighbor count mismatch at tick %s" % tick)
+            return
+    print("Equivalence experiment passed")
+```
+
+This test provides evidence for the chosen seed, configuration and number of ticks. It does not establish deterministic equivalence across engine versions or hardware. Add seeds, boundary cases, empty populations, coincident agents and very small or large query radii before relying on a new indexing implementation.
+
+### Experiment 2 - Measure the actual workload
+
+Run the laboratory with the same seed, bounds, perception radius and tick rate for both modes. Start with 50 agents, then try 200 and 500. Increase the population cautiously. If a run stalls, reduce the workload rather than assuming the indexed mode will always be efficient.
+
+| Population | Brute-force model time | Grid model time | Directed neighbor matches |
+| --- | --- | --- | --- |
+| 50 | Measure | Measure | Record |
+| 200 | Measure | Measure | Record |
+| 500 | Measure | Measure | Record |
+
+The table intentionally contains no invented measurements. Compare repeated samples after warm-up and use the same build configuration. The timer measures only the model step, including grid rebuilding and sorting, not copying the presentation snapshot or drawing circles. Profile full frame time separately. Directed neighbor matches count A seeing B and B seeing A independently; they are not the total number of candidate distance checks.
+
+At high densities, many agents occupy the same neighborhood and a grid may offer little benefit. The grid also allocates dictionaries and arrays, and sorting query results adds work. A more efficient implementation might reuse buffers, improve cell-size selection, or store component data in packed arrays. Each change should preserve the equivalence contract.
+
+### Experiment 3 - Change the presentation independently
+
+Replace circle drawing with a MultiMeshInstance2D view using the approach in Section 7.21. Keep the model unchanged. Compare rendering and full frame cost, not only the model timer. Then consider whether the cost of converting snapshots to instance transforms outweighs the benefit for a small population.
+
+### Architectural assessment
+
+| Pattern | Role in the laboratory |
+| --- | --- |
+| Game Loop | Godot supplies repeated physics and rendering callbacks |
+| Update Method | The model advances logical agents |
+| Double Buffer | All agents observe one coherent prior state |
+| Spatial Partition | Candidate neighbor queries are narrowed |
+| Model–view separation | Presentation consumes committed positions |
+| Deterministic ordering | Stable iteration improves reproducibility of experiments |
+| Profiling | Alternative implementations are evaluated with the same rules |
+
+A node-based version would be easier to author if every agent needed a unique scene, animation, collision body and interaction. A data-oriented version becomes interesting when population size and update cost dominate. This laboratory does not require a game-wide ECS to demonstrate that trade-off.
+
+## 7.23 - Profiling as an architectural feedback loop
+
+Optimization should answer a specific question: which workload exceeds which budget, and why? A simulation that takes 2 milliseconds on a desktop may be acceptable for one game and too expensive on its intended mobile device. A 60 FPS target has about 16.67 milliseconds per frame, but that entire budget is not available to NPC logic. Rendering, physics, animation, input and other systems also need time.
+
+### A repeatable investigation
+
+1. Define a representative scenario and target hardware.
+2. Record population, simulation cadence, content version, build mode and seed.
+3. Measure a baseline, including ordinary behavior and spikes.
+4. Locate the dominant cost using engine profiling and targeted instrumentation.
+5. Change one architectural mechanism while preserving gameplay semantics.
+6. Repeat the same workload, compare results and verify correctness.
+7. Keep the improvement only if its runtime benefit justifies its maintenance cost.
+
+Godot's [Profiler](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/the_profiler.html) helps investigate script and physics costs. The Visual Profiler and performance monitors offer complementary information. Profiling itself can introduce overhead, so use consistent measurement conditions and validate improvements in a representative export.
+
+### Measuring work, not just duration
+
+An elapsed-time measurement is more useful when paired with an explanation of how much work occurred. A frame spike might be caused by a burst of incoming requests, a large spatial cell or a backlog of scheduled decisions rather than a uniformly slow algorithm.
+
+| System | Useful workload indicators |
+| --- | --- |
+| NPC decision scheduling | Decisions executed, pending jobs, oldest pending job |
+| Spatial queries | Queries, candidate tests, actual matches, largest cell |
+| Effect resolution | Active instances, queue depth, effects resolved |
+| World simulation | Active entities, update frequency, ticks behind |
+| Rendering | Visible instances, draw calls, GPU time |
+| Pooling | Active objects, peak capacity, exhaustion count |
+
+Godot supports custom monitors through `Performance.add_custom_monitor()`. For example, a node can register a Callable returning the latest neighbor count and remove it when the node exits. Monitor names should be unique for the relevant lifetime; do not register the same global name from every agent.
+
+```gdscript title="simulation_monitor.gd"
+extends Node
+
+var model: NeighborhoodModel
+const MONITOR: StringName = &"Neighborhood/Neighbor matches"
+var _registered: bool = false
+
+func _ready() -> void:
+    if not Performance.has_custom_monitor(MONITOR):
+        Performance.add_custom_monitor(MONITOR, _neighbor_matches)
+        _registered = true
+
+func _neighbor_matches() -> int:
+    return 0 if model == null else model.last_neighbor_count
+
+func _exit_tree() -> void:
+    if _registered:
+        Performance.remove_custom_monitor(MONITOR)
+        _registered = false
+```
+
+Supply the model reference from the scene assembler. Only one instance should own this monitor name. See the [Performance API](https://docs.godotengine.org/en/stable/classes/class_performance.html) for engine monitors and custom monitor registration.
+
+### Distinguishing algorithmic and architectural costs
+
+A brute-force query may examine every entity even when almost none are nearby. Spatial indexing reduces the number of candidate tests for favorable distributions, but the actual cost includes maintenance of the index. Packed arrays may reduce data overhead, but converting data back into scene objects every tick can erase the improvement. Threading may increase throughput but also introduce synchronization and waiting costs.
+
+Use model-level measurements to isolate algorithmic differences, and full-game measurements to determine whether those differences improve the actual player experience. Part 10 expands this process into regression testing, performance budgets and incremental refactoring.
+
+## 7.24 - Architectural anti-patterns and decision reference
+
+### Choosing an architecture by observed problem
+
+| Observed problem | Appropriate starting point | More complex option if justified |
+| --- | --- | --- |
+| Movement varies with frame rate | Physics processing and correct delta usage | Independent fixed-step simulation |
+| Agents see different states depending on update order | Read/evaluate/commit phases | Double-buffered model |
+| Spawned actors update unexpectedly | Explicit structural change boundary | Dedicated command queue |
+| Many proximity queries scan all agents | Engine spatial query or uniform grid | Hierarchical or specialized index |
+| Derived statistics are recalculated repeatedly | Dirty Flag with explicit invalidation | Dependency-aware cache |
+| AI decisions cause periodic spikes | Stagger updates and measure backlog | Budgeted scheduler |
+| Distant entities consume excessive simulation time | Lower update cadence | Simulation LOD with aggregation |
+| Large homogeneous entity populations | Batch processing in a model | ECS or native data-oriented storage |
+| Multiple temporary buffs conflict | Ordered modifier evaluation | Specialized effect resolution framework |
+| Recursive reactions become unpredictable | Explicit resolution queue | Transactional event-processing architecture |
+| Reproduction is unreliable | Stable IDs, seed and command trace | Controlled deterministic simulation |
+| CPU hot path dominates after profiling | Improve algorithm and allocation behavior | Parallel or native implementation |
+| Large numbers of identical visuals | MultiMesh | Specialized rendering infrastructure |
+
+### Common mistakes
+
+**Treating every node as a simulation authority.** A scene tree is an excellent organization and authoring mechanism, but state may have a lifetime or processing model independent of its current visual representation. Give each fact one authority.
+
+**Running every decision every frame.** Movement integration may need frequent updates; selecting a new NPC goal often does not. Separate cadences according to gameplay requirements, and account for elapsed time correctly.
+
+**Assuming fixed physics ticks guarantee determinism.** Ordering, randomness, floating-point behavior, engine physics, asynchronous work and external state still matter.
+
+**Caching without defining invalidation.** A stale cache can silently change gameplay rules. Identify every input and who marks the derived value dirty.
+
+**Using deferred calls as a simulation scheduler.** Deferred calls help respect engine lifecycle constraints, but do not by themselves establish gameplay tick boundaries, priorities or a replayable order.
+
+**Introducing ECS to avoid learning scene composition.** ECS is a distinct architecture with its own storage, querying and lifecycle costs. Target measured workloads rather than replacing an entire game unnecessarily.
+
+**Allowing effect observers to mutate state recursively without limits.** An effect that triggers another effect can create an uncontrolled chain. Define order, cancellation, maximum work and commit semantics.
+
+**Optimizing only a microbenchmark.** A faster isolated operation is valuable only when it improves a relevant workload or another explicitly identified quality goal. Confirm full-system effects, including memory and authoring complexity.
+
+:::tip[Preserve gameplay semantics]
+When changing a simulation architecture for performance, establish the intended behavior before optimizing. A system that runs faster because it silently skips required work is not necessarily an improvement.
+:::
+
+## 7.25 - Practical exercises
+
+### Exercise A - Simultaneous cellular update
+
+Build a small two-dimensional cellular simulation. Each cell's next state depends on its neighbors' current states. Implement an intentionally in-place update, then a buffered update. Use a fixed initial arrangement and compare forward and reverse traversal.
+
+Acceptance criteria:
+
+- The buffered implementation yields the same next generation for either traversal direction.
+- The in-place implementation has an identified example where traversal changes the result.
+- Rendering reads only committed generations.
+- Empty and boundary cells have documented behavior.
+- The implementation can execute a generation without a scene tree.
+
+### Exercise B - Spatial query benchmark
+
+Extend the SpatialGrid experiment with an independent brute-force implementation. Generate reproducible populations with both uniform and clustered distributions, including negative coordinates and agents on cell boundaries. Compare results before comparing speed.
+
+Acceptance criteria:
+
+- Both algorithms return identical ID sets for the tested queries.
+- The index never returns removed entities after rebuilding.
+- Tests include zero radius, empty input and cell-boundary positions.
+- Rebuild and query time are measured separately, alongside their combined cost.
+- The report explains at least one workload where the grid is less beneficial.
+
+### Exercise C - Status effect and modifier laboratory
+
+Create a character statistic with a base value, flat bonuses, percentage bonuses and a final clamp. Add two timed effects that can coexist and expire independently. Define a stacking rule before implementing it.
+
+Acceptance criteria:
+
+- The expected statistic is calculated correctly for a hand-worked example.
+- Changing insertion order does not change results unless it is explicitly part of the rules.
+- Shared effect definitions do not share remaining duration.
+- Expiration removes only the appropriate modifier and invalidates derived state.
+- Zero-duration, repeated application and simultaneous expiration have defined behavior.
+
+### Exercise D - Simulation scheduling and fidelity
+
+Create 100 logical agents that require a periodic decision. First schedule them all together; then stagger decisions across ticks. Add a near/far policy that changes decision cadence while preserving authoritative resource consumption over elapsed simulation time.
+
+Acceptance criteria:
+
+- No agent is permanently starved of updates under the test workload.
+- The maximum delay and backlog are observable.
+- Total simulated resource consumption follows the same documented time policy in both fidelity modes.
+- Moving between fidelity levels does not duplicate or discard committed actions.
+- Measurements compare peak work and average work, with limitations recorded.
+
+### Reflection
+
+For each experiment, identify the invariant you preserved, the cost you reduced, the new responsibilities introduced, and the simpler implementation that would suffice at a smaller scale. Do not treat successful implementation of a pattern as evidence that your actual game needs it.
+
+## 7.26 - Chapter summary
+
+Godot already supplies a game loop, fixed physics processing, scene lifecycle and engine-level spatial facilities. Game-specific architectural patterns help organize simulation requirements on top of those mechanisms rather than replacing them indiscriminately.
+
+| Principle | Application |
+| --- | --- |
+| Define simulation time explicitly | Distinguish frame time, physics ticks and game-world clocks |
+| Establish coherent state boundaries | Read, evaluate and commit in deliberate phases |
+| Narrow expensive queries | Use spatial information or indexed discovery |
+| Avoid unnecessary computation | Cache with correct invalidation and schedule work at appropriate cadences |
+| Separate shared data from mutable instances | Use definitions and independently owned runtime effect state |
+| Define evaluation order | Make modifier and effect semantics explicit |
+| Preserve reproducibility where needed | Control seeds, inputs, identities and ordering |
+| Optimize selectively | Choose batches, ECS, parallel work or lower-level engine APIs from evidence |
+
+The most important takeaway is that simulation architecture concerns **when work occurs, what data it reads, and when its results become authoritative**. These questions are as consequential as class relationships and component boundaries.
+
+Part 8 begins Volume III and applies the patterns from Parts 5–7 to practical gameplay systems: combat, inventory, abilities, interaction, dialogue, quests, NPC behavior and reactive UI.
+
+## 7.27 - Chapter references
+
+### Official Godot documentation
+
+- [Idle and physics processing](https://docs.godotengine.org/en/stable/tutorials/scripting/idle_and_physics_processing.html) - engine callbacks and time steps.
+- [Engine](https://docs.godotengine.org/en/stable/classes/class_engine.html) - physics tick configuration and timing information.
+- [Physics interpolation](https://docs.godotengine.org/en/stable/tutorials/physics/interpolation/index.html) - presentation interpolation and configuration.
+- [PhysicsDirectSpaceState2D](https://docs.godotengine.org/en/stable/classes/class_physicsdirectspacestate2d.html) - engine spatial queries.
+- [PackedVector2Array](https://docs.godotengine.org/en/stable/classes/class_packedvector2array.html) - packed vector storage.
+- [Resource](https://docs.godotengine.org/en/stable/classes/class_resource.html) - authored configuration and sharing.
+- [RandomNumberGenerator](https://docs.godotengine.org/en/stable/classes/class_randomnumbergenerator.html) - controlled random streams.
+- [Thread-safe APIs](https://docs.godotengine.org/en/stable/tutorials/performance/thread_safe_apis.html) and [WorkerThreadPool](https://docs.godotengine.org/en/stable/classes/class_workerthreadpool.html) - parallel processing boundaries.
+- [Optimization using Servers](https://docs.godotengine.org/en/stable/tutorials/performance/using_servers.html) and [Optimization using MultiMeshes](https://docs.godotengine.org/en/stable/tutorials/performance/using_multimesh.html) - specialized high-volume workloads.
+- [The Profiler](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/the_profiler.html), [Performance](https://docs.godotengine.org/en/stable/classes/class_performance.html) and [Time](https://docs.godotengine.org/en/stable/classes/class_time.html) - diagnostics and timing.
+
+### Game architecture literature and supplementary reading
+
+- Robert Nystrom - [Game Programming Patterns](https://gameprogrammingpatterns.com/), particularly [Game Loop](https://gameprogrammingpatterns.com/game-loop.html), [Update Method](https://gameprogrammingpatterns.com/update-method.html), [Double Buffer](https://gameprogrammingpatterns.com/double-buffer.html), [Spatial Partition](https://gameprogrammingpatterns.com/spatial-partition.html), [Dirty Flag](https://gameprogrammingpatterns.com/dirty-flag.html), [Data Locality](https://gameprogrammingpatterns.com/data-locality.html) and [Event Queue](https://gameprogrammingpatterns.com/event-queue.html). Individual chapter links are further reading.
+- Glenn Fiedler - [Fix Your Timestep!](https://gafferongames.com/post/fix_your_timestep/) - fixed-step simulation, accumulation and interpolation.
+- Richard Fabian - [Data-Oriented Design](https://www.dataorienteddesign.com/dodbook/) - data organization and processing-oriented design.
+- [Flecs documentation](https://www.flecs.dev/flecs/) - a concrete ECS implementation for supplementary study; not a Godot dependency or a requirement for the examples.
+
+The neighborhood laboratory, exercises and architectural recommendations are original educational synthesis. No benchmark results are asserted, and the GDScript examples have not been executed in Godot. Consult the documentation matching your installed Godot release where engine behavior differs between minor versions.

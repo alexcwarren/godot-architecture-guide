@@ -774,3 +774,818 @@ This example requires a history bound to one board, strict last-in-first-out und
 The engine's [UndoRedo](https://docs.godotengine.org/en/stable/classes/class_undoredo.html) can organize reversible method and property operations, especially in tools. For gameplay, decide how domain invariants, notifications and save state are preserved rather than assuming an engine history object provides transactional semantics.
 
 Further reading: Nystrom's [Command chapter](https://github.com/munificent/game-programming-patterns/blob/master/book/command.markdown).
+
+## 5.12 - Chain of Responsibility: ordered handling
+
+**Intent:** Give a request to a series of potential handlers without making the sender choose the particular handler that will process it.
+
+Consider pressing an interaction key while a dialogue is open. The dialogue should advance instead of activating a nearby door. If dialogue is closed, a selected object might consume the request. If nothing handles it, the player may receive feedback. A single input script that knows every possible recipient will grow whenever a new interaction mode appears.
+
+A chain establishes a policy: try handlers in order, stop when one handles or rejects the request. Distinguish rejection from declining. A locked door has handled the request even if it cannot open; falling through to an unrelated object would be incorrect.
+
+```gdscript title="interaction_handler.gd"
+class_name InteractionHandler
+extends RefCounted
+
+enum Result { PASS, HANDLED, REJECTED }
+
+func handle() -> Result:
+    return Result.PASS
+```
+
+```gdscript title="interaction_chain.gd"
+class_name InteractionChain
+extends RefCounted
+
+var handlers: Array[InteractionHandler] = []
+
+func dispatch() -> InteractionHandler.Result:
+    for handler in handlers:
+        var result := handler.handle()
+        if result != InteractionHandler.Result.PASS:
+            return result
+    return InteractionHandler.Result.PASS
+```
+
+A concrete dialogue handler might be configured with a conversation model. It returns PASS if no conversation is active, advances the conversation and returns HANDLED otherwise. A door handler returns REJECTED if it is selected but locked. The assembler supplies handlers in priority order.
+
+```text
+Interaction request
+    |
+    v
+Dialogue handler -- PASS --> Selected object -- PASS --> Fallback
+    |                            |
+ HANDLED                       REJECTED
+    |                            |
+   stop                         stop
+```
+
+Godot's own input dispatch offers a related mechanism. UI controls can consume input, and gameplay can receive remaining events through `_unhandled_input()`. For input routing, first investigate those facilities rather than duplicating them. A domain-level chain remains useful for requests that originate from AI, scripts, or other sources independently of input.
+
+### Chain versus pipeline
+
+| Mechanism | Meaning of order | Termination |
+| --- | --- | --- |
+| Chain of Responsibility | First suitable handler has priority | Usually stops at handling or rejection |
+| Modifier pipeline | Each stage transforms the result | Normally visits every applicable stage |
+| Observer | Interested receivers react independently | No single handler owns the request |
+
+A damage calculation that applies armor, resistance and vulnerability in succession is usually a pipeline, not a first-handler-wins chain. A combat reaction that selects the first applicable counterattack may be a chain.
+
+Use this pattern when handling responsibility genuinely varies. For three stable alternatives, an explicit `if` sequence may be easier to maintain. Establish whether handlers may mutate state before returning PASS; the safest default is that they do not. Treat order as an authored rule and test conflicting handlers explicitly.
+
+Further reading: [Godot input events](https://docs.godotengine.org/en/stable/tutorials/inputs/inputevent.html); Gamma et al., *Design Patterns*.
+
+## 5.13 - Template Method: a fixed workflow with variable steps
+
+**Intent:** Define the skeleton of an operation once while allowing subclasses to customize specific stages.
+
+Suppose every spell must check eligibility, spend mana, and resolve its effect. A healing spell and a damage spell differ in their consequences, but neither should forget to enforce the mana rule.
+
+The following isolated model deliberately uses integer values and synchronous execution. Each concrete spell must implement its resolution hook; it may not fail after payment under this example's contract.
+
+```gdscript title="spell_caster.gd"
+class_name SpellCaster
+extends RefCounted
+
+var mana: int = 10
+var health: int = 50
+var enemy_health: int = 50
+```
+
+```gdscript title="spell_workflow.gd"
+class_name SpellWorkflow
+extends Resource
+
+@export_range(0, 100) var mana_cost: int = 3
+
+func cast(caster: SpellCaster) -> bool:
+    if mana_cost < 0 or caster.mana < mana_cost:
+        return false
+    if not can_resolve(caster):
+        return false
+    caster.mana -= mana_cost
+    resolve(caster)
+    return true
+
+func can_resolve(_caster: SpellCaster) -> bool:
+    return false
+
+func resolve(_caster: SpellCaster) -> void:
+    push_error("SpellWorkflow.resolve must be implemented")
+```
+
+```gdscript title="healing_spell.gd"
+class_name HealingSpell
+extends SpellWorkflow
+
+@export_range(1, 100) var amount: int = 10
+
+func can_resolve(caster: SpellCaster) -> bool:
+    return amount > 0 and caster.health < 100
+
+func resolve(caster: SpellCaster) -> void:
+    caster.health = mini(100, caster.health + amount)
+```
+
+Calling `HealingSpell.new().cast(caster)` at 50 health and 10 mana yields 60 health and 7 mana. At maximum health it returns false and does not spend mana. The Resource stores configuration, not the caster's changing state.
+
+The base workflow owns sequence, while subclasses own specific decisions and effects. GDScript does not make the ordinary `cast()` method final; the convention is that subclasses customize hooks rather than override the workflow. On Godot 4.5 or later, abstract hooks can strengthen the implementation contract (see Section 5.6).
+
+### Template Method versus Strategy
+
+Template Method varies steps through inheritance. Strategy supplies an interchangeable object through composition. If eligibility rules and effects must vary independently, separate requirement and effect objects are often preferable to a hierarchy of spell subclasses. If the workflow itself varies substantially, do not accumulate hooks for every exception: introduce separate executors.
+
+:::caution[Commit boundaries]
+A spell that can fail during resolution requires a different contract. Validate all required changes before committing, or explicitly define rollback or compensation. Asynchronous casting requires an action lifecycle, not merely a longer template method.
+:::
+
+## 5.14 - Requirements, effects and composable behavioral rules
+
+A common RPG and card-game requirement is to create dozens of interactions that combine existing rules in different ways. Subclassing every door, card, quest or dialogue choice leads to classes whose only meaningful difference is configuration.
+
+A more flexible representation separates eligibility from consequences. A requirement answers a question about the current context; an effect describes a requested change. A coordinator checks the requirements and executes the effects under a documented policy.
+
+```gdscript title="rule_context.gd"
+class_name RuleContext
+extends RefCounted
+
+var _flags: Dictionary = {}
+
+func has_flag(id: StringName) -> bool:
+    return _flags.get(id, false)
+
+func set_flag(id: StringName, value: bool) -> void:
+    _flags[id] = value
+```
+
+```gdscript title="behavior_requirement.gd"
+class_name BehaviorRequirement
+extends Resource
+
+func is_met(_context: RuleContext) -> bool:
+    return false
+```
+
+```gdscript title="behavior_flag_requirement.gd"
+class_name BehaviorFlagRequirement
+extends BehaviorRequirement
+
+@export var flag: StringName
+@export var expected: bool = true
+
+func is_met(context: RuleContext) -> bool:
+    return context.has_flag(flag) == expected
+```
+
+```gdscript title="behavior_effect.gd"
+class_name BehaviorEffect
+extends Resource
+
+func apply(_context: RuleContext) -> void:
+    push_error("Implement BehaviorEffect.apply")
+```
+
+```gdscript title="behavior_flag_effect.gd"
+class_name BehaviorFlagEffect
+extends BehaviorEffect
+
+@export var flag: StringName
+@export var value: bool = true
+
+func apply(context: RuleContext) -> void:
+    context.set_flag(flag, value)
+```
+
+```gdscript title="behavior_rule.gd"
+class_name BehaviorRule
+extends Resource
+
+@export var requirements: Array[BehaviorRequirement] = []
+@export var effects: Array[BehaviorEffect] = []
+
+func try_execute(context: RuleContext) -> bool:
+    for requirement in requirements:
+        if requirement == null or not requirement.is_met(context):
+            return false
+    for effect in effects:
+        if effect == null:
+            return false
+    for effect in effects:
+        effect.apply(context)
+    return true
+```
+
+Create a rule whose requirement is `has_pass == true` and whose effect sets `gate_open` to true. Reuse the same rule asset against two separate RuleContext instances. Only the context supplied to execution changes.
+
+This simple executor assumes every configured effect is synchronous and infallible once requirements are satisfied. It does not offer atomic rollback or prevent observers from reentering a more complex model. If effects spend resources, spawn objects or trigger other effects, establish validation and resolution semantics explicitly (Parts 7 and 8).
+
+### Design contracts
+
+| Concern | Recommendation |
+| --- | --- |
+| Requirement evaluation | Read-only, repeatable, no hidden side effects |
+| Effect definition | Shared authored configuration |
+| Execution context | Explicit references to the relevant state owners |
+| Runtime effect state | Independent instance when duration or stacks exist |
+| Combining conditions | All-of by default; introduce Composite for nested alternatives |
+| Failed execution | Define whether no changes, partial changes, or compensation are allowed |
+
+This approach is a combination of Strategy, Command-like effect descriptions and data-driven design. It is not a requirement that every game mechanic be expressible through generic flags. A specialized combat or inventory model is often more appropriate than expanding a universal context indefinitely.
+
+## 5.15 - Behavior trees: composing conditional activities
+
+**Intent:** Organize a decision process as a tree of tasks that can succeed, fail, or continue running across updates.
+
+A guard might respond to an intruder, investigate a sound, or patrol. A behavior tree expresses this as a hierarchy of activities rather than as a graph of transitions between every pair of activities.
+
+```text
+Selector (priority)
+├── Sequence
+│   ├── Is intruder visible?
+│   └── Pursue intruder
+├── Sequence
+│   ├── Has sound location?
+│   └── Investigate sound
+└── Patrol
+```
+
+Each tick evaluates a task and returns a status. SUCCESS means the task achieved its contract, FAILURE means it did not, and RUNNING means the task needs additional ticks. A selector tries children in order until one succeeds or runs. A sequence attempts its children in order until one fails or runs.
+
+### Common node categories
+
+| Type | Purpose | Example |
+| --- | --- | --- |
+| Condition | Evaluate a fact | Is target visible? |
+| Action | Request or carry out work | Move toward destination |
+| Sequence | Require ordered success | Approach, then open door |
+| Selector | Choose first viable branch | Fight, flee, patrol |
+| Decorator | Modify one child's behavior | Invert result, timeout, repeat |
+| Parallel | Evaluate multiple children under a policy | Move while watching a target |
+
+Parallel in this context describes task semantics, not necessarily threads. Define success, failure and cancellation rules for parallel children explicitly.
+
+### Memory versus reactive traversal
+
+A memory sequence remembers its running child and resumes there. A reactive sequence begins again at the first child each tick. In the guard example, reactive evaluation can reconsider whether an intruder remains visible while pursuit is running. A memory sequence may continue pursuing until the pursuit task finishes or independently detects lost eligibility.
+
+Reactive traversal makes preemption easier but risks repeating side effects from earlier children. Memory traversal supports multistep tasks but may ignore changing conditions. A practical tree frequently combines both. Running tasks must expose cancellation or reset behavior when an ancestor abandons their branch.
+
+### The blackboard
+
+A blackboard provides context shared among tasks, such as target identity, last known location, and investigation destination. It should usually belong to one actor or one intentional group, not the entire application. Do not duplicate authoritative health or inventory merely because a task needs to query it; store references or snapshots with documented freshness instead.
+
+Behavior trees can make authored priorities readable. They are less appropriate when behavior has few modes, or when dozens of competing goals require continuous trade-offs rather than a fixed priority hierarchy. See [LimboAI documentation](https://limboai.readthedocs.io/en/stable/) for a mature Godot implementation with editor and debugging support. It is optional, not a dependency of the examples below.
+
+## 5.16 - Implementing a minimal behavior tree in GDScript
+
+This laboratory uses plain RefCounted tasks. It deliberately omits a graphical authoring tool, parallel tasks and reactive preemption so the traversal contract remains clear. Create independent task instances per agent.
+
+```gdscript title="bt_task.gd"
+class_name BTTask
+extends RefCounted
+
+enum Status { SUCCESS, FAILURE, RUNNING }
+
+func tick(_delta: float) -> Status:
+    return Status.FAILURE
+
+func reset() -> void:
+    pass
+```
+
+```gdscript title="bt_sequence.gd"
+class_name BTSequence
+extends BTTask
+
+var children: Array[BTTask] = []
+var _index: int = 0
+
+func tick(delta: float) -> Status:
+    while _index < children.size():
+        var result := children[_index].tick(delta)
+        match result:
+            Status.RUNNING:
+                return Status.RUNNING
+            Status.FAILURE:
+                reset()
+                return Status.FAILURE
+            Status.SUCCESS:
+                _index += 1
+                # Do not give the next timed task the same time budget.
+                delta = 0.0
+    reset()
+    return Status.SUCCESS
+
+func reset() -> void:
+    _index = 0
+    for child in children:
+        child.reset()
+```
+
+```gdscript title="bt_selector.gd"
+class_name BTSelector
+extends BTTask
+
+var children: Array[BTTask] = []
+var _index: int = 0
+
+func tick(delta: float) -> Status:
+    while _index < children.size():
+        var result := children[_index].tick(delta)
+        match result:
+            Status.RUNNING:
+                return Status.RUNNING
+            Status.SUCCESS:
+                reset()
+                return Status.SUCCESS
+            Status.FAILURE:
+                _index += 1
+                delta = 0.0
+    reset()
+    return Status.FAILURE
+
+func reset() -> void:
+    _index = 0
+    for child in children:
+        child.reset()
+```
+
+```gdscript title="bt_condition.gd"
+class_name BTCondition
+extends BTTask
+
+var predicate: Callable
+
+func tick(_delta: float) -> Status:
+    if predicate.is_valid() and predicate.call():
+        return Status.SUCCESS
+    return Status.FAILURE
+```
+
+```gdscript title="bt_wait.gd"
+class_name BTWait
+extends BTTask
+
+var duration: float = 1.0
+var _elapsed: float = 0.0
+
+func tick(delta: float) -> Status:
+    _elapsed += maxf(delta, 0.0)
+    if _elapsed >= duration:
+        return Status.SUCCESS
+    return Status.RUNNING
+
+func reset() -> void:
+    _elapsed = 0.0
+```
+
+### Running the tree
+
+```gdscript title="bt_lab.gd"
+extends Node
+
+var _tree: BTSequence
+var allowed: bool = true
+
+func _ready() -> void:
+    var condition := BTCondition.new()
+    condition.predicate = func() -> bool: return allowed
+    var wait := BTWait.new()
+    wait.duration = 1.0
+    _tree = BTSequence.new()
+    _tree.children.append(condition)
+    _tree.children.append(wait)
+
+func _physics_process(delta: float) -> void:
+    var result := _tree.tick(delta)
+    if result != BTTask.Status.RUNNING:
+        print("Tree completed: ", result)
+        set_physics_process(false)
+```
+
+Attach the driver to a Node and run its scene. When allowed is false initially, the condition fails and the wait never begins. With allowed true, the first tick checks the condition and initializes the wait with zero elapsed time. Later ticks resume that wait. Changing allowed while waiting does not cancel the memory sequence; this is intentional.
+
+The example gives subsequent children zero delta after a completed child to avoid double-counting a tick. It does not preserve unused fractional time. If exact temporal accounting matters, use an explicit simulation scheduler or an action contract returning remaining time.
+
+### Extending to reactive behavior
+
+A reactive sequence starts at child zero every tick, tracks the previously running child, and resets it when a preceding condition fails or a different branch becomes active. Conditions should be cheap and side-effect free. For an actual movement task, reset must cancel the executor's outstanding movement request; resetting an elapsed timer alone is insufficient.
+
+Avoid a tree with shared mutable task instances, cyclic child references or unbounded immediate repetition. Validate topology at assembly, define empty sequence and selector behavior (success and failure respectively here), and expose the active branch to debugging tools. A production add-on may be preferable if custom authoring and visual debugging become important.
+
+## 5.17 - Utility AI: scoring competing choices
+
+**Intent:** Select among eligible actions by estimating their desirability from current context.
+
+A village NPC can eat, rest, socialize, or work. A fixed priority tree might always eat whenever hunger passes a threshold. Utility selection instead compares the relative urgency of hunger, fatigue, social interest and obligations.
+
+A typical decision cycle is:
+
+1. Gather a coherent context snapshot.
+2. Eliminate ineligible candidates.
+3. Convert relevant inputs to comparable scores.
+4. Combine considerations into a score for each action.
+5. Select a candidate with a documented tie and interruption policy.
+6. Submit the intention to an executor that revalidates it.
+
+### Response curves
+
+Raw inputs often use incompatible units. Normalize hunger to a value from zero to one before comparing it with fatigue or danger. Then apply a curve reflecting the intended behavior.
+
+| Input x | Linear x | Quadratic x² | Square root of x |
+| --- | --- | --- | --- |
+| 0.00 | 0.00 | 0.00 | 0.00 |
+| 0.25 | 0.25 | 0.06 | 0.50 |
+| 0.50 | 0.50 | 0.25 | 0.71 |
+| 0.75 | 0.75 | 0.56 | 0.87 |
+| 1.00 | 1.00 | 1.00 | 1.00 |
+
+The quadratic curve emphasizes severe needs; the square-root curve makes smaller needs influential earlier. Godot's Curve Resource is useful when designers need to adjust such relationships visually. Define whether its domain and output are normalized, and clamp values at the boundary where necessary.
+
+### Combining considerations
+
+A weighted mean allows strong considerations to compensate for weak ones. A product emphasizes agreement and makes zero-valued considerations veto the score, but it also biases against actions with more factors unless the design accounts for that. Minimum-based scoring reflects bottlenecks. There is no universally correct formula; choose one whose behavior matches your rules and test representative scenarios.
+
+Eligibility is separate from utility. An action that requires a key should be excluded when the actor lacks it rather than merely assigned a low score. Scores are preferences, not permission to mutate game state.
+
+### Avoiding oscillation
+
+Frequent reevaluation may make two similarly scored actions repeatedly replace one another. Common policies include decision intervals, commitment durations, switching penalties, hysteresis (requiring a challenger to exceed the incumbent by a margin), and hard interrupts for emergencies. Distinguish changes to the selected intention from changes to an action already executing.
+
+Randomness is optional. A seeded random generator can choose among near-equal candidates, but randomness should not conceal unstable scoring or invalidate eligibility. For debugging, log the seed, candidate scores and chosen action.
+
+## 5.18 - Implementing a utility selector
+
+The following selector is intentionally generic about gameplay actions, but explicit about how scores and ties work. Candidates are evaluated against a snapshot without mutating the underlying actor.
+
+```gdscript title="need_snapshot.gd"
+class_name NeedSnapshot
+extends RefCounted
+
+var hunger: float = 0.0
+var fatigue: float = 0.0
+var danger: float = 0.0
+var food: int = 0
+```
+
+```gdscript title="need_option.gd"
+class_name NeedOption
+extends Resource
+
+@export var id: StringName
+@export var weight: float = 1.0
+
+func eligible(_context: NeedSnapshot) -> bool:
+    return false
+
+func score(_context: NeedSnapshot) -> float:
+    return 0.0
+```
+
+```gdscript title="eat_option.gd"
+class_name EatOption
+extends NeedOption
+
+func eligible(context: NeedSnapshot) -> bool:
+    return context.food > 0 and context.hunger > 0.0
+
+func score(context: NeedSnapshot) -> float:
+    return pow(clampf(context.hunger, 0.0, 1.0), 2.0)
+```
+
+```gdscript title="utility_selector.gd"
+class_name UtilitySelector
+extends RefCounted
+
+var options: Array[NeedOption] = []
+var last_scores: Dictionary = {}
+
+func choose(context: NeedSnapshot, incumbent: StringName = &"",
+        margin: float = 0.1) -> StringName:
+    last_scores.clear()
+    var best: StringName = &""
+    var best_score: float = -INF
+    for option in options:
+        if option == null or not option.eligible(context):
+            continue
+        var value := clampf(option.score(context), 0.0, 1.0) * maxf(option.weight, 0.0)
+        if not is_finite(value):
+            continue
+        last_scores[option.id] = value
+        if value > best_score:
+            best_score = value
+            best = option.id
+    if last_scores.has(incumbent):
+        var current_score: float = last_scores[incumbent]
+        if best_score <= current_score + maxf(margin, 0.0):
+            return incumbent
+    return best
+```
+
+The assembler should ensure unique, nonempty option IDs, finite weights and a consistent ordering. The strict comparison gives equal scores to the first eligible option. An empty result means no candidate was eligible. The selector does not enforce a minimum score; include a deliberate idle option if idling is a meaningful choice.
+
+For example, with eat scoring 0.64 and rest scoring 0.60, eat wins initially. If rest is the incumbent and the switching margin is 0.10, rest remains selected. If rest becomes ineligible, no margin protects it. The decision interval and action duration belong to the surrounding agent controller, not the score Resource.
+
+### Authorability and diagnostics
+
+As the number of options increases, use data assets to configure weights and consideration curves. Keep each consideration's units and expected range visible. Add a debug panel displaying raw input, normalized input, score, eligibility reason and final selection. Tune the input-response relationship before tuning dozens of weights.
+
+Utility scoring is a heuristic, not proof of optimal planning. It can produce convincing local decisions while failing to plan a long sequence of actions. If the actor needs to reason about prerequisites across multiple steps, investigate planning algorithms or a small explicit plan rather than expecting a score function to solve everything.
+
+## 5.19 - Combining decision architectures with action execution
+
+Behavioral patterns are most useful when their boundaries are clear. A guard can use utility scoring to choose a goal, a behavior tree to perform a multistep activity, and a state machine to govern an individual attack. The three patterns need not compete to control the same state.
+
+```text
+Perception -> Decision context -> Goal selection
+                                     |
+                                     v
+                              Activity / plan
+                                     |
+                                     v
+                           Action executor (FSM)
+                                     |
+                                     v
+                             Authoritative models
+```
+
+Suppose the goal selector chooses to protect a villager. The activity approaches the villager, identifies a threat, and requests an attack. The action executor transitions through windup, active, and recovery. The combat system validates the hit and applies damage. The decision layer may request cancellation, but the executor owns whether cancellation is legal.
+
+| Decision | Owner |
+| --- | --- |
+| Is an enemy known? | Perception or NPC knowledge model |
+| Is protecting the villager preferable to retreating? | Goal selector |
+| Which steps accomplish the goal? | Activity or plan |
+| Can the current attack be interrupted? | Action executor |
+| Did damage actually occur? | Combat and health models |
+| How should the result appear? | Presentation |
+
+A human player can supply intentions to the same executor, allowing player and NPC actions to share validation. Do not require an AI controller merely to execute a player command. Do not let an animation completion signal be the sole authority on whether a gameplay action committed if simulation timing must be independent of presentation.
+
+For small projects a single state machine with a few decision functions is often sufficient. Introduce the next layer when a concrete requirement such as competing goals, reusable action sequences, or multiple intent sources justifies it.
+
+## 5.20 - Integrated case study: autonomous NPC laboratory
+
+**Goal:** Build a small simulation in which an NPC chooses to eat, rest, seek safety or idle. It commits to an action for a defined duration and can interrupt ordinary actions when danger becomes severe. No navigation, animation, or external AI add-on is necessary.
+
+The model owns needs and food. The policy chooses an intention from a snapshot. The executor revalidates the action upon completion. A Node provides fixed-step updates and prints a trace. This laboratory uses the NeedSnapshot from Section 5.18 and an explicit scoring function instead of requiring multiple Resource assets; extracting those assets is an exercise.
+
+### Model and decision policy
+
+```gdscript title="npc_lab_model.gd"
+class_name NPCLabModel
+extends RefCounted
+
+var hunger: float = 0.6
+var fatigue: float = 0.4
+var danger: float = 0.0
+var food: int = 2
+
+func snapshot() -> NeedSnapshot:
+    var context := NeedSnapshot.new()
+    context.hunger = hunger
+    context.fatigue = fatigue
+    context.danger = danger
+    context.food = food
+    return context
+
+func advance_needs(delta: float) -> void:
+    hunger = clampf(hunger + delta * 0.04, 0.0, 1.0)
+    fatigue = clampf(fatigue + delta * 0.02, 0.0, 1.0)
+
+func complete(action: StringName) -> bool:
+    match action:
+        &"eat":
+            if food <= 0 or hunger <= 0.0 or danger >= 0.8:
+                return false
+            food -= 1
+            hunger = maxf(0.0, hunger - 0.6)
+        &"rest":
+            if danger >= 0.8:
+                return false
+            fatigue = maxf(0.0, fatigue - 0.5)
+        &"safety":
+            danger = maxf(0.0, danger - 0.8)
+        &"idle":
+            pass
+        _:
+            return false
+    return true
+```
+
+```gdscript title="npc_lab_policy.gd"
+class_name NPCLabPolicy
+extends RefCounted
+
+var scores: Dictionary = {}
+
+func choose(context: NeedSnapshot) -> StringName:
+    scores.clear()
+    if context.danger >= 0.8:
+        scores[&"safety"] = 1.0
+        return &"safety"
+    scores[&"idle"] = 0.1
+    scores[&"rest"] = context.fatigue
+    if context.food > 0 and context.hunger > 0.0:
+        scores[&"eat"] = context.hunger
+    var best: StringName = &"idle"
+    var best_value: float = scores[best]
+    for id in scores:
+        var value: float = scores[id]
+        if value > best_value:
+            best = id
+            best_value = value
+    return best
+```
+
+### Executor and driver
+
+```gdscript title="npc_lab_executor.gd"
+class_name NPCLabExecutor
+extends RefCounted
+
+signal finished(action: StringName, success: bool)
+signal cancelled(action: StringName)
+
+var action: StringName = &""
+var _remaining: float = 0.0
+
+func start(next_action: StringName) -> bool:
+    if action != &"" or next_action not in [&"eat", &"rest", &"safety", &"idle"]:
+        return false
+    action = next_action
+    _remaining = 1.0 if action == &"safety" else 2.0
+    return true
+
+func cancel() -> void:
+    if action == &"":
+        return
+    var previous := action
+    action = &""
+    _remaining = 0.0
+    cancelled.emit(previous)
+
+func tick(delta: float, model: NPCLabModel) -> void:
+    if action == &"":
+        return
+    _remaining -= delta
+    if _remaining <= 0.000001:
+        var completed := action
+        var success := model.complete(completed)
+        action = &""
+        _remaining = 0.0
+        finished.emit(completed, success)
+```
+
+```gdscript title="npc_lab.gd"
+extends Node
+
+var model := NPCLabModel.new()
+var policy := NPCLabPolicy.new()
+var executor := NPCLabExecutor.new()
+var _elapsed: float = 0.0
+var _danger_injected: bool = false
+
+func _ready() -> void:
+    executor.finished.connect(_on_finished)
+    executor.cancelled.connect(func(action: StringName) -> void:
+        print("cancelled: ", action))
+
+func _physics_process(delta: float) -> void:
+    _elapsed += delta
+    model.advance_needs(delta)
+    if not _danger_injected and _elapsed >= 0.5:
+        model.danger = 0.9
+        _danger_injected = true
+    if model.danger >= 0.8 and executor.action not in [&"", &"safety"]:
+        executor.cancel()
+    if executor.action == &"":
+        var intention := policy.choose(model.snapshot())
+        executor.start(intention)
+        print("selected: ", intention, " scores: ", policy.scores)
+    executor.tick(delta, model)
+    if _elapsed >= 15.0:
+        set_physics_process(false)
+        executor.cancel()
+
+func _on_finished(action: StringName, success: bool) -> void:
+    print("finished: ", action, " success: ", success,
+        " food: ", model.food, " hunger: ", model.hunger,
+        " fatigue: ", model.fatigue, " danger: ", model.danger)
+```
+
+Create a scene with a Node, attach `npc_lab.gd`, and save all four scripts plus `need_snapshot.gd` separately. Run the scene and inspect Output. There are no input actions or assets to configure. The signal listeners only observe results; they do not mutate the executor during its callbacks.
+
+### Expected observations
+
+| Time or condition | Expected result |
+| --- | --- |
+| Initial update | Eat selected because hunger exceeds fatigue |
+| At about 0.5 seconds | Eat cancelled; food remains two |
+| Following second | Safety completes and reduces danger |
+| Next ordinary decision | Eat remains eligible and may complete |
+| Food exhausted | Eat disappears from candidates |
+| End of experiment | Updates stop; any remaining action is cancelled |
+
+Timing is approximate because the driver uses physics ticks. The simple action durations discard fractional time at completion; an exact scheduler would carry over remaining time. This is a simulation of a need-reduction action, not a claim that a real NPC has reached safety physically. In a spatial game, navigation and threat evaluation would determine that outcome.
+
+### Architectural evolution
+
+First replace the hardcoded score function with NeedOption assets while preserving the same choices. Then introduce two NPCs that share option definitions but maintain separate model and executor instances. Finally, replace the artificial safety action with an activity containing a destination choice and movement task. These changes test whether the boundaries are meaningful without requiring a universal NPC framework.
+
+## 5.21 - Debugging, testing and tuning behavioral systems
+
+A behavior bug is frequently a correct algorithm operating on incorrect context, or a correct decision rejected during execution. Begin by identifying which stage failed before adjusting weights or rewriting state transitions.
+
+Record a trace containing actor identity, simulation tick, context values, previous state, intended action, eligibility results, transition reason and execution result. For trees include the active path and returned status. For utility systems include all candidate scores, not only the winner.
+
+| Symptom | First investigation |
+| --- | --- |
+| Actor repeatedly switches modes | Transition guards, decision cadence, hysteresis |
+| Actor appears idle indefinitely | RUNNING task never completes or no eligible candidate |
+| Behavior changes when another NPC spawns | Shared mutable state or global context |
+| NPC chooses a nonexistent item | Eligibility or stale snapshot |
+| Attack occurs after interruption | Obsolete timer or callback |
+| Unexpected repeated effect | Missing one-shot commit guard |
+
+Test policies against synthetic contexts without scenes. Test executors with controlled time increments and inspect state after each operation. Then integrate with physics and animation in a scene test. A utility score is not itself a meaningful assertion of good behavior: specify the desired outcome for a situation.
+
+For the NPC laboratory, test that food is unchanged after cancellation, danger preempts eating, and an actor with zero food never selects eating. Test equal scores separately. For behavior trees, record the order of leaf calls and verify that a memory sequence does not repeat a successful prefix on subsequent ticks.
+
+:::tip[Debug the contract first]
+If an AI is choosing the right intention but failing to execute it, changing the decision algorithm is unlikely to solve the problem. Examine the executor and state owners before adjusting the policy.
+:::
+
+## 5.22 - Architectural anti-patterns and decision reference
+
+| Problem | Prefer | Avoid initially |
+| --- | --- | --- |
+| Few exclusive modes | Enum FSM | Node hierarchy for every state |
+| Large mode-specific implementations | State objects | One gigantic match in every method |
+| Independent behavioral policies | Strategy | Subclassing every entity variant |
+| Queued or replayable requests | Command | Persisting Callables |
+| First eligible recipient | Chain of Responsibility | Global signal with competing receivers |
+| Fixed algorithm with variable hooks | Template Method | Unbounded subclass hooks |
+| Authored conditional activities | Behavior tree | Generic tree engine for two decisions |
+| Competing needs | Utility selection | Unexplained magic scores |
+| Configurable action prerequisites | Requirement objects | Copy-pasted checks across UI and AI |
+
+Common mistakes include treating every boolean as a state, placing all decisions in animation controllers, storing mutable state in shared Resource assets, allowing AI to bypass validation, and making multiple decision layers directly control velocity or inventory. Another subtle mistake is assuming that a new behavioral abstraction automatically improves authorability: if adding a new action now requires editing six unrelated files, reassess the contract.
+
+## 5.23 - Practical exercises
+
+### Exercise A - Locomotion transitions
+
+Build walk, dash and recovery modes with an enum FSM. Add a test for interruption by death. Only extract state objects after the enum implementation works.
+
+Acceptance criteria: illegal transitions are rejected; dash starts once per accepted request; recovery prevents immediate repeated dashes; death clears pending behavior; movement has a single authoritative writer.
+
+### Exercise B - Tactical orders
+
+Extend the TrainingBoard from Section 5.10 with blocked cells and a command history. Allow a move to become invalid between selection and execution.
+
+Acceptance criteria: invalid moves consume no points; only accepted commands enter history; undo restores every changed fact; redo is discarded after a new branch; two boards have independent histories.
+
+### Exercise C - Patrol and investigate
+
+Use the minimal behavior tree to model a patrol task and an investigation task. Implement a reactive alternative to the memory sequence and compare their behavior when a sound becomes invalid during investigation.
+
+Acceptance criteria: both variants return correct status; cancellation clears the outstanding task; previously completed side effects are not repeated; active path is observable; the differences can be explained without relying on visual polish.
+
+### Exercise D - NPC intent selection
+
+Extend the laboratory with a social action and two NPC personalities. Use shared option configuration where appropriate and independent mutable models.
+
+Acceptance criteria: each NPC has independently evolving needs; ineligible actions cannot win; score traces explain different choices; changing one personality weight produces a predictable effect; emergency interruption remains reliable.
+
+For each exercise, explain which requirement justified the pattern and what simpler implementation would have been sufficient without that requirement.
+
+## 5.24 - Chapter summary
+
+State models legal modes and transitions. Strategy encapsulates a replaceable policy. Command represents an operation independently of its caller. Chain of Responsibility routes a request. Template Method preserves workflow structure while varying selected steps. Behavior trees organize conditional activities, and utility AI compares eligible intentions. Requirements and effects make repeated rule combinations authorable.
+
+These patterns address different problems and can coexist. The most important boundary is between deciding what should happen and authoritatively making it happen. Keep configuration separate from mutable execution state, give transitions and cancellation a clear owner, and test behavioral contracts before adding complexity.
+
+Part 6 turns to construction and structure: factories, builders, adapters, facades, decorators and other mechanisms for assembling these behaviors into gameplay systems.
+
+## 5.25 - Chapter references
+
+### Official Godot documentation
+
+- [GDScript reference (4.5)](https://docs.godotengine.org/en/4.5/tutorials/scripting/gdscript/gdscript_basics.html) - language contracts and abstract classes.
+- [InputEvent](https://docs.godotengine.org/en/stable/tutorials/inputs/inputevent.html) - input propagation and handling.
+- [Node](https://docs.godotengine.org/en/stable/classes/class_node.html) - processing, lifecycle and scene integration.
+- [Resource](https://docs.godotengine.org/en/stable/classes/class_resource.html) - authored behavioral configuration.
+- [Curve](https://docs.godotengine.org/en/stable/classes/class_curve.html) - configurable response curves.
+- [Callable](https://docs.godotengine.org/en/stable/classes/class_callable.html) and [UndoRedo](https://docs.godotengine.org/en/stable/classes/class_undoredo.html) - operation representation and history.
+
+### Patterns and game AI literature
+
+- Gamma, Helm, Johnson and Vlissides - *Design Patterns: Elements of Reusable Object-Oriented Software* (1994): State, Strategy, Command, Chain of Responsibility and Template Method.
+- Robert Nystrom - [State](https://github.com/munificent/game-programming-patterns/blob/master/book/state.markdown) and [Command](https://github.com/munificent/game-programming-patterns/blob/master/book/command.markdown), from *Game Programming Patterns*.
+- [LimboAI documentation](https://limboai.readthedocs.io/en/stable/) - Godot-oriented behavior trees, state machines and authoring tools.
+- Kevin Dill and Dave Mark - [Improving AI Decision Modeling Through Utility Theory](https://www.gdcvault.com/play/1012410/Improving-AI-Decision-Modeling-Through), GDC 2010; further reading on utility-based decisions.
+- Michele Colledanchise and Petter Ögren - *Behavior Trees in Robotics and AI: An Introduction* (CRC Press, 2018); supplementary formal treatment of tree execution.
+
+The examples, exercises and NPC laboratory are original educational synthesis. The restored sections have not been executed in Godot. References to books and conference material are further reading, not claims that every source was reviewed in full.
