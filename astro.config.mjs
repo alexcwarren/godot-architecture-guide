@@ -16,6 +16,7 @@ export default defineConfig({
 					items: [
 						{ slug: 'foundations/part-01' },
 						{ slug: 'foundations/part-02' },
+						{ slug: 'foundations/part-03' },
 					],
 				},
 				{
