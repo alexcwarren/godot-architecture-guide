@@ -25,6 +25,7 @@ export default defineConfig({
 					items: [
 						{ slug: 'design-patterns/part-05' },
 						{ slug: 'design-patterns/part-06' },
+						{ slug: 'design-patterns/part-07' },
 					],
 				},
 				{

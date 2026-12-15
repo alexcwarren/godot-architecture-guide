@@ -1,0 +1,950 @@
+---
+title: "Part 7 - Game-Specific Architectural Patterns"
+description: "Organize simulation, time, spatial queries, data-oriented processing, gameplay effects, and performance-sensitive systems in Godot 4."
+sidebar:
+  order: 7
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+**Volume II - Design Patterns · Review draft · Godot 4 / GDScript**
+
+The preceding chapters examined how to organize objects, state, communication and behavior. Games introduce another dimension: many objects must evolve over time, often within a strict frame budget, while presenting a coherent world to the player.
+
+This chapter addresses architectural problems arising from simulation itself. A strategy game may need thousands of units to make decisions; a card game may need effects to resolve in a predictable sequence; an RPG may need distant NPCs to continue living without simulating their every movement. The same principles apply even though the workloads differ substantially.
+
+:::note[Example conventions]
+Examples are independent unless identified as part of the integrated case study. Use a separate script for each named class. The examples target ordinary Godot 4 APIs; features that vary across minor releases are identified where relevant. Code has not been executed in Godot. Engine behavior is grounded in the official documentation linked throughout; particular simulation architectures are recommendations rather than engine requirements.
+:::
+
+## 7.1 - Thinking in simulation steps
+
+A game is not simply a collection of objects. It is a collection of changing state, governed by rules and observed through presentation.
+
+Consider a village simulation. At a particular moment, an NPC has a location, hunger level, occupation and destination. The simulation determines how those facts evolve; the presentation depicts the NPC walking, eating or working. Neither the NPC sprite nor the animation necessarily needs to own the authoritative facts.
+
+A useful conceptual pipeline is:
+
+```text
+Inputs / pending commands
+          |
+          v
+Read current authoritative state
+          |
+          v
+Evaluate rules and decisions
+          |
+          v
+Commit next state
+          |
+          v
+Notify observers / update presentation
+```
+
+This does not prescribe an ECS or require every game to use double buffering. A simple platformer can read input and immediately move its player. The pipeline becomes valuable when multiple decisions depend on the same initial conditions or when the order of mutations changes the outcome.
+
+| Architectural pressure | Candidate pattern |
+| --- | --- |
+| Behavior must progress independently of rendering | Game Loop / fixed step |
+| Entities need repeated updates | Update Method |
+| Simultaneous decisions observe inconsistent state | Double Buffer / phased updates |
+| Many entities repeatedly search their surroundings | Spatial Partition |
+| Expensive derived values rarely change | Dirty Flag |
+| Thousands of homogeneous objects perform similar operations | Data-oriented processing / ECS |
+| Many temporary rules modify the same statistic | Modifier pipeline |
+| Effects must execute in a predictable order | Resolution queue |
+| Distant entities need cheaper simulation | Simulation level of detail |
+
+The important distinction is between an architectural requirement and a performance hypothesis. A predictable ordering rule may be necessary even with two entities. A more compact data layout may be unnecessary even with thousands of entities if profiling shows that rendering is the bottleneck.
+
+## 7.2 - Game Loop: separating simulation from presentation
+
+**Intent:** Advance a game's state and present its results repeatedly while accounting for the passage of time.
+
+In a standalone game written without an engine, developers might implement input polling, update scheduling and rendering themselves. Godot already owns that outer loop. In ordinary gameplay scripts, implement the appropriate callbacks rather than writing a second infinite loop.
+
+Godot distinguishes idle processing from physics processing. See [Idle and Physics Processing](https://docs.godotengine.org/en/stable/tutorials/scripting/idle_and_physics_processing.html).
+
+| Mechanism | Typical responsibility |
+| --- | --- |
+| `_input(event)` / `_unhandled_input(event)` | Respond to input events |
+| `_physics_process(delta)` | Fixed-rate physics-related gameplay |
+| `_process(delta)` | Frame-rate-dependent presentation work |
+| `Timer` | Scheduled actions and cooldown notifications |
+| Explicit `advance_turn()` | Turn-based game progression |
+
+A top-down character can move with a velocity expressed in pixels per second:
+
+```gdscript title="top_down_player.gd"
+extends CharacterBody2D
+
+@export var speed: float = 220.0
+
+func _physics_process(_delta: float) -> void:
+    var direction := Input.get_vector(
+        "move_left", "move_right", "move_up", "move_down"
+    )
+    velocity = direction * speed
+    move_and_slide()
+```
+
+Configure the input actions and set the body to floating motion mode for this top-down example. `move_and_slide()` accounts for the physics step internally; do not multiply the velocity by delta before assigning it. In contrast, manually integrating a position requires multiplying a velocity by elapsed time.
+
+```gdscript
+func _process(delta: float) -> void:
+    rotation += angular_speed * delta
+```
+
+A common bug is advancing an object by a constant distance every rendered frame. At 120 FPS the object then moves twice as far per second as at 60 FPS. Another is using a rendered-frame counter as the authoritative duration of a cooldown.
+
+### Variable versus fixed time steps
+
+Variable steps are convenient for visual behavior. Fixed steps make certain simulation rules easier to reason about because the integration interval remains consistent. Neither makes a simulation automatically deterministic. Floating-point behavior, collision resolution, random number consumption and ordering still matter.
+
+A fixed step also has a cost. Increasing physics ticks from 60 to 120 doubles the scheduled physics update frequency, not necessarily the entire CPU workload. Only increase it in response to requirements such as collision precision, control latency or simulation accuracy.
+
+:::tip
+Use the engine's existing loop for ordinary movement. Introduce a separate simulation clock only when your domain has a meaningful independent cadence, such as an economy, a world calendar or a turn-based encounter.
+:::
+
+## 7.3 - Independent simulation clocks and time domains
+
+Real-time games often contain multiple conceptual clocks. An RPG may advance its weather every second, NPC plans every half second, combat every physics tick and in-game days at an accelerated rate. A single global `delta` policy cannot express all these intentions clearly.
+
+| Clock | Typical behavior |
+| --- | --- |
+| Render clock | Visual transitions and camera effects |
+| Physics clock | Collision-aware movement |
+| Gameplay clock | Cooldowns and active effects |
+| World clock | Calendar, economy, offscreen NPCs |
+| Real clock | Explicitly real-time deadlines or offline progression |
+| Turn index | Card and tactical rules |
+
+A bounded custom clock can advance non-physics models independently of rendering:
+
+```gdscript title="world_clock.gd"
+class_name WorldClock
+extends Node
+
+signal stepped(tick: int, seconds: float)
+
+const STEP: float = 0.25
+const MAX_STEPS: int = 4
+var _accumulator: float = 0.0
+var _tick: int = 0
+
+func _physics_process(delta: float) -> void:
+    _accumulator += delta
+    var steps := 0
+    while _accumulator >= STEP and steps < MAX_STEPS:
+        _accumulator -= STEP
+        _tick += 1
+        steps += 1
+        stepped.emit(_tick, STEP)
+```
+
+This clock retains unprocessed time when the cap is reached. If overload persists, its backlog grows. That is a deliberate policy, not a complete overload solution. Other valid policies include dropping accumulated time for cosmetic systems, aggregating world-time changes analytically or slowing the simulation. A deterministic turn-based simulation generally should not silently discard turns.
+
+A custom clock running inside `_physics_process()` inherits the timing characteristics of that callback. It is not a wall-clock timer. For measuring real elapsed time within one process, use monotonic ticks such as `Time.get_ticks_msec()`. For calendar dates across restarts, wall-clock timestamps are useful but can change unexpectedly when system time changes.
+
+### Pause and time scale
+
+Define explicitly whether a subsystem should advance when the game is paused. Godot supports node process modes and `SceneTree.paused`; timers have their own relevant settings. A pause menu might remain active while combat stops. Offline progression may be evaluated on load instead of ticking continuously.
+
+Consult [Pausing games and process mode](https://docs.godotengine.org/en/stable/tutorials/scripting/pausing_games.html) and [Timer](https://docs.godotengine.org/en/stable/classes/class_timer.html). Avoid using real elapsed time for a gameplay cooldown unless the intended rule actually requires it.
+
+## 7.4 - Update Method: evolving independent objects
+
+**Intent:** Give an object a bounded operation that advances its behavior by one step, rather than letting each object own an entire loop.
+
+The Update Method pattern is already built into Godot through node callbacks. It enables many objects to appear to act concurrently even when their logic executes sequentially.
+
+A simple timed effect may be implemented independently:
+
+```gdscript title="lifetime.gd"
+extends Node
+
+signal expired
+@export var duration: float = 2.0
+var _remaining: float
+
+func _ready() -> void:
+    _remaining = maxf(duration, 0.0)
+
+func _process(delta: float) -> void:
+    _remaining -= delta
+    if _remaining <= 0.0:
+        set_process(false)
+        expired.emit()
+```
+
+A stateful update has to remember its progress between calls. Do not block the loop until an animation, cooldown or movement completes. Store progress, use a state machine, or use a suitably scoped asynchronous operation.
+
+### Autonomous versus centrally scheduled updates
+
+Autonomous callbacks are ideal for independent responsibilities. Central scheduling is useful when operations must happen in phases or when the number of per-object callbacks becomes a measured cost.
+
+```gdscript title="encounter_scheduler.gd"
+extends Node
+
+@export var actors: Array[Node] = []
+
+func _physics_process(delta: float) -> void:
+    var snapshot := actors.duplicate()
+    for actor in snapshot:
+        if is_instance_valid(actor) and not actor.is_queued_for_deletion():
+            actor.advance_simulation(delta)
+```
+
+This snippet assumes all registered actors implement `advance_simulation`; a typed base class or explicit registration validation is preferable in a larger implementation. The snapshot protects iteration from changes to the registry, but it does not make actor state immutable. An earlier actor can still modify a later one.
+
+An entity should have one designated update owner for a particular responsibility. Do not let an actor update movement autonomously and also have a scheduler update the same movement in the same tick.
+
+## 7.5 - Phased updates and structural changes
+
+Suppose two NPCs contend for the last available seat. If each NPC reads and claims seats immediately, update order determines the winner. This may be acceptable if initiative is an intentional rule. If both should evaluate the same initial availability, it is not.
+
+One solution is to separate deciding from committing:
+
+```text
+Phase 1: Gather intents from all eligible agents
+Phase 2: Resolve conflicting intents using game rules
+Phase 3: Apply accepted changes
+Phase 4: Publish outcomes
+Phase 5: Process pending creation and removal
+```
+
+This is an architectural policy, not a Godot feature. It can be implemented with normal objects and arrays.
+
+The same principle applies to structural changes. Removing an entity while iterating its registry may skip the next element; newly added entities might unexpectedly act immediately. Decide whether changes become visible at once or at a phase boundary.
+
+```gdscript title="actor_registry.gd"
+class_name ActorRegistry
+extends RefCounted
+
+var active: Array[int] = []
+var _additions: Array[int] = []
+var _removals: Array[int] = []
+
+func request_add(id: int) -> void:
+    _additions.append(id)
+
+func request_remove(id: int) -> void:
+    _removals.append(id)
+
+func commit() -> void:
+    # Removal wins if both operations target the same ID.
+    for id in _additions:
+        if not active.has(id):
+            active.append(id)
+    for id in _removals:
+        active.erase(id)
+    _additions.clear()
+    _removals.clear()
+```
+
+Treat `active` as read-only outside the registry contract. This small implementation uses linear searches; use a membership dictionary for larger workloads if measurements warrant it. An ID allocator must prevent accidental reuse while pending operations still refer to a previous entity.
+
+Godot's `queue_free()` schedules node destruction rather than destroying it immediately. That helps with scene-tree safety, but does not define the game's semantic removal time. An entity marked defeated may need to stop participating immediately even though its death animation or node deletion happens later.
+
+## 7.6 - Double Buffer: coherent views of changing state
+
+**Intent:** Allow operations to observe a stable state while another state is being prepared, then publish the completed result at a defined boundary.
+
+Imagine three cells in a row. Every cell adopts the previous value of its left neighbor. Starting with `[1, 0, 0]`, a simultaneous update should produce `[0, 1, 0]` (assuming the left boundary is zero). An in-place left-to-right update produces `[0, 0, 0]`, because the second cell reads the already changed first cell.
+
+Double buffering separates the readable state from the writable state.
+
+```text
+Current buffer: [1, 0, 0]  -- read only during step
+Next buffer:    [0, 1, 0]  -- write all results
+                        |
+                        v
+Swap buffer references at the boundary
+```
+
+```gdscript title="cell_simulation.gd"
+class_name CellSimulation
+extends RefCounted
+
+var _current := PackedInt32Array([1, 0, 0])
+var _next := PackedInt32Array([0, 0, 0])
+
+func step() -> void:
+    _next[0] = 0
+    for i in range(1, _current.size()):
+        _next[i] = _current[i - 1]
+    var old := _current
+    _current = _next
+    _next = old
+
+func snapshot() -> PackedInt32Array:
+    return _current.duplicate()
+```
+
+Every output is written each step. If some outputs are left untouched, they retain values from the older buffer rather than necessarily the current state. Either write all relevant fields, copy the current state first, or explicitly define which values persist.
+
+Double buffering does not automatically solve conflicts: two agents writing to the same next-state slot still need a resolution rule. Nor is swapping arrays alone a thread synchronization mechanism. Use locks or an ownership-transfer protocol when multiple threads are involved.
+
+### When to use it
+
+Cellular automata, influence maps, flocking, fluid-like toy simulations and simultaneous planning are natural candidates. Ordinary health mutations and sequential turn-based combat usually do not require two copies of their full state.
+
+The costs include extra memory, copying or synchronization, and a less immediate mutation model. A snapshot of just the relevant fields may solve the problem more economically.
+
+## 7.7 - Interpolation and presentation snapshots
+
+A fixed-step simulation and a display with a different refresh rate will not necessarily produce smooth visual movement. Interpolation constructs a visual value between two known simulation states.
+
+```text
+Previous physics state     Current physics state
+          A ---------------------- B
+                     ^
+               rendered value
+```
+
+For a custom simulation, a simple positional interpolation can look like this:
+
+```gdscript
+func visual_position(alpha: float) -> Vector2:
+    return previous_position.lerp(
+        current_position, clampf(alpha, 0.0, 1.0)
+    )
+```
+
+The owner of the clock must supply a meaningful interpolation fraction. For a custom accumulator, it is commonly the remaining fractional step divided by the step duration. Rendering between two known states usually introduces a small delay. Extrapolation predicts beyond known state and may produce visible correction errors instead.
+
+Godot has built-in physics interpolation in modern Godot 4 versions; consult the [physics interpolation introduction](https://docs.godotengine.org/en/stable/tutorials/physics/interpolation/physics_interpolation_introduction.html) and [2D and 3D differences](https://docs.godotengine.org/en/stable/tutorials/physics/interpolation/2d_and_3d_physics_interpolation.html) for your engine minor version. In supported configurations, prefer built-in interpolation for ordinary physics-driven nodes. Reset interpolation on discontinuities such as teleports using the appropriate API for your version.
+
+Do not feed visual interpolated positions back into authoritative simulation. Otherwise the rendering frequency can affect collision decisions or AI perception. A UI displaying an animated health bar should likewise not become the source of health used by combat rules.
+
+## 7.8 - Spatial Partition: narrowing the search space
+
+**Intent:** Organize objects by location so that nearby-object queries do not need to examine every object in the world.
+
+Suppose every NPC searches every other NPC for nearby companions. With N NPCs, that is approximately N squared pair checks per update. At 1,000 NPCs there are up to 999,000 directed pair checks if each searches all others. Most are irrelevant when NPCs are spread over a large world.
+
+A partition groups nearby objects together. A uniform grid assigns positions to cells; a query inspects only cells intersecting the search area, then filters exact distances.
+
+```text
++-------+-------+-------+
+|       | A     |       |
++-------+-------+-------+
+| B     | X C   | D     |  X = querying entity
++-------+-------+-------+
+|       |       | E     |
++-------+-------+-------+
+```
+
+| Structure | Useful when | Limitation |
+| --- | --- | --- |
+| Uniform grid / spatial hash | Many similarly sized moving objects | Crowded cells can degrade performance |
+| Quadtree / octree | Uneven spatial distributions | More complex updates and traversal |
+| Chunk index | World already divided into regions | Chunk boundary queries need care |
+| Engine physics broad phase | Query concerns actual collision objects | Requires physics representation and appropriate query settings |
+| Linear scan | Small populations or infrequent queries | Cost grows with population |
+
+Partitioning is not inherently an improvement. It adds index maintenance, memory and more complicated correctness requirements. A query with a huge radius may visit nearly every object anyway.
+
+## 7.9 - Implementing a uniform spatial grid
+
+This example indexes logical entities by integer ID rather than requiring each entity to be a Node. The grid is rebuilt from a coherent position snapshot once per simulation step. Rebuilding is often simpler than incremental maintenance for a first implementation.
+
+```gdscript title="spatial_grid.gd"
+class_name SpatialGrid
+extends RefCounted
+
+var _cell_size: float
+var _cells: Dictionary = {}
+var _positions: Dictionary = {}
+
+func _init(cell_size: float = 64.0) -> void:
+    _cell_size = maxf(cell_size, 1.0)
+
+func _cell_at(p: Vector2) -> Vector2i:
+    return Vector2i(
+        floori(p.x / _cell_size),
+        floori(p.y / _cell_size)
+    )
+
+func rebuild(positions: Dictionary) -> void:
+    _positions = positions.duplicate()
+    _cells.clear()
+    for id in _positions:
+        var p: Vector2 = _positions[id]
+        var cell := _cell_at(p)
+        if not _cells.has(cell):
+            _cells[cell] = []
+        _cells[cell].append(id)
+
+func query_radius(center: Vector2, radius: float) -> Array[int]:
+    var result: Array[int] = []
+    if radius < 0.0:
+        return result
+    var extent := Vector2(radius, radius)
+    var low := _cell_at(center - extent)
+    var high := _cell_at(center + extent)
+    var radius_squared := radius * radius
+    for y in range(low.y, high.y + 1):
+        for x in range(low.x, high.x + 1):
+            var cell := Vector2i(x, y)
+            for id in _cells.get(cell, []):
+                var p: Vector2 = _positions[id]
+                if center.distance_squared_to(p) <= radius_squared:
+                    result.append(id)
+    return result
+```
+
+Usage:
+
+```gdscript
+var grid := SpatialGrid.new(64.0)
+grid.rebuild({10: Vector2(-5, 0), 20: Vector2(70, 0)})
+print(grid.query_radius(Vector2.ZERO, 10.0)) # [10]
+```
+
+The `floori` conversion matters for negative coordinates: truncation toward zero would place negative positions near the origin in the wrong cell. The bounding-square traversal includes all possible candidates; the distance test excludes objects outside the actual circle. Each object occupies exactly one cell in this point-based index, so it cannot appear twice in a single query.
+
+For extended objects, index their bounds or expand queries appropriately. For incremental indexing, track each ID's old cell, update when crossing a boundary, and remove dead entities. If positions and the index have different update cadences, document whether stale results are acceptable. The case study later uses this snapshot model.
+
+## 7.10 - Godot-native spatial queries
+
+Before implementing your own partition for physics objects, examine the facilities provided by the engine.
+
+| Facility | Appropriate use |
+| --- | --- |
+| `Area2D` / `Area3D` | Ongoing overlap monitoring |
+| `RayCast2D` / `RayCast3D` | Directional detection and line of sight |
+| `ShapeCast2D` / `ShapeCast3D` | Sweeping a volume |
+| Direct space state | Immediate programmatic physics queries |
+| NavigationServer | Pathfinding and navigation-related operations |
+
+For example, a guard can check visibility against a wall collision mask during the physics callback:
+
+```gdscript title="visibility_sensor.gd"
+extends Node2D
+
+@export_flags_2d_physics var wall_mask: int = 1
+
+func has_clear_path(destination: Vector2) -> bool:
+    var query := PhysicsRayQueryParameters2D.create(
+        global_position, destination, wall_mask
+    )
+    var hit := get_world_2d().direct_space_state.intersect_ray(query)
+    return hit.is_empty()
+```
+
+Call this from physics processing, and configure the mask to include only intended blockers. The sample assumes the sensor origin is not inside a relevant wall. If the sensor shares collision layers with its own actor, exclude the actor's RID or adjust the mask. See [Ray-casting](https://docs.godotengine.org/en/stable/tutorials/physics/ray-casting.html).
+
+Overlap results from monitored areas are updated by physics steps, so moving an area and immediately querying its overlap list is not equivalent to an immediate spatial query. Direct shape queries also have a result limit; check it when completeness is a gameplay requirement.
+
+A custom grid is still useful when the queried objects do not have colliders, such as offscreen citizens, economic regions, influence points or simulated particles. Do not create thousands of physics objects solely to obtain a logical neighborhood index without first evaluating the cost.
+
+## 7.11 - Dirty Flag: recomputing derived information on demand
+
+**Intent:** Avoid recomputing derived values when their inputs have not changed.
+
+Part 4 introduced this pattern in the context of data ownership. Here the emphasis is its role in repeated simulation updates. Examples include derived character statistics, path costs, visibility caches and UI layouts.
+
+```gdscript title="travel_cost.gd"
+class_name TravelCost
+extends RefCounted
+
+var _distance: float = 0.0
+var _terrain_multiplier: float = 1.0
+var _cached: float = 0.0
+var _dirty: bool = true
+
+func set_distance(value: float) -> void:
+    _distance = maxf(value, 0.0)
+    _dirty = true
+
+func set_terrain_multiplier(value: float) -> void:
+    _terrain_multiplier = maxf(value, 0.0)
+    _dirty = true
+
+func get_cost() -> float:
+    if _dirty:
+        _cached = _distance * _terrain_multiplier
+        _dirty = false
+    return _cached
+```
+
+The calculation is intentionally trivial to expose the mechanism; caching this specific multiplication would usually be wasteful. In a real implementation the expensive work may be evaluating dozens of modifiers or rebuilding a large influence map.
+
+The central risk is incomplete invalidation. If another script mutates the input without marking the cache dirty, the output is wrong. Encapsulation is therefore part of the pattern, not merely a style preference. A version counter can replace a boolean when multiple caches depend on the same source: each cache remembers the source revision from which it was computed.
+
+Lazy recomputation moves the cost to the first subsequent read. This can cause a frame spike if many caches become dirty and are queried simultaneously. Eager rebuilding, scheduled rebuilding, or bounded background preparation may be more appropriate when latency matters.
+
+## 7.12 - Scheduling, time slicing and simulation level of detail
+
+Not every gameplay operation needs the same frequency. A nearby enemy may need movement updates at the physics rate, but deciding which patrol route to follow every physics tick is often unnecessary. An offscreen merchant might need only an hourly economic update.
+
+**Time slicing** spreads a workload over several frames. **Simulation level of detail (LOD)** changes the amount or fidelity of simulation based on relevance. Both introduce a trade-off between freshness and cost.
+
+A round-robin scheduler can give a fixed number of agents a planning opportunity each tick:
+
+```gdscript title="planning_scheduler.gd"
+extends Node
+
+@export var agents: Array[Node] = []
+@export_range(1, 256) var agents_per_tick: int = 8
+var _cursor: int = 0
+
+func _physics_process(_delta: float) -> void:
+    # Membership changes must occur outside this iteration.
+    var count := agents.size()
+    if count == 0:
+        _cursor = 0
+        return
+    for i in range(mini(count, agents_per_tick)):
+        _cursor %= count
+        var agent := agents[_cursor]
+        _cursor += 1
+        if is_instance_valid(agent) and not agent.is_queued_for_deletion():
+            agent.reconsider_plan()
+```
+
+As in the previous scheduler, the example assumes a documented actor contract. It also assumes calls do not mutate the `agents` array; use pending registration changes if that is possible. The agent's movement may continue every tick using the last chosen plan.
+
+For 100 agents with a budget of 10 per physics tick, each agent receives a planning opportunity once every 10 ticks if membership is stable. At 60 ticks per second, the maximum interval is about 167 milliseconds. If an individual plan is arbitrarily expensive, a fixed item budget does not guarantee a fixed time budget. A wall-clock budget can supplement it, but then the set of agents updated per step depends on execution performance. That may be inappropriate for deterministic simulations.
+
+### Choosing a fidelity tier
+
+| Tier | Example responsibilities | Transition concern |
+| --- | --- | --- |
+| Active | Full movement, collision, perception | Requires instantiated representation |
+| Nearby | Reduced planning frequency, simplified movement | Must react promptly when approached |
+| Distant | Schedule, destination and abstract interactions | No need for per-frame transforms |
+| Dormant | Persistent facts only | Catch up or explicitly freeze when activated |
+
+Do not equate visibility with relevance. An NPC behind the camera may still be attacking the player, and an offscreen timed quest may still need to progress. Rendering culling and gameplay LOD are different decisions.
+
+For an RPG, store identity, destination and relevant facts in a world model. At higher fidelity, a scene can represent those facts; at lower fidelity, the model advances analytically. When the representation is destroyed, do not discard its persistent state. On reactivation, initialize the scene from the model instead of attempting to resume an arbitrary old animation frame.
+
+Use different entry and exit thresholds (hysteresis) to prevent frequent tier changes near a boundary. For example, enter full simulation within 400 pixels and leave it beyond 500. The numbers are illustrative, not universal performance recommendations. Specify what happens to ongoing attacks, status effects, path progress and inventory when crossing tiers.
+
+## 7.13 - Data-oriented design and locality
+
+Object-oriented design groups data and behavior around objects. Data-oriented design begins by asking which data operations must process, how frequently they access it, and how it is laid out.
+
+Consider a simulation containing thousands of simple particles. A movement pass needs positions and velocities; it does not need names, portraits or dialogue history. Separating frequently accessed fields from unrelated data can reduce memory traffic and simplify batch operations.
+
+```text
+Array of structures (conceptual):
+  [position, velocity, health, name] [position, velocity, health, name] ...
+
+Structure of arrays (conceptual):
+  positions:  [p0, p1, p2, ...]
+  velocities: [v0, v1, v2, ...]
+  health:     [h0, h1, h2, ...]
+```
+
+In GDScript, packed arrays are an accessible tool for homogeneous data. They are not a promise of the same memory control, vectorization or cache behavior available in C++. Measure the result rather than assuming that translating a low-level data-locality technique directly to GDScript produces an equivalent speedup.
+
+```gdscript title="particle_model.gd"
+class_name ParticleModel
+extends RefCounted
+
+var _positions := PackedVector2Array()
+var _velocities := PackedVector2Array()
+
+func add_particle(p: Vector2, v: Vector2) -> void:
+    _positions.append(p)
+    _velocities.append(v)
+
+func step(delta: float) -> void:
+    for i in range(_positions.size()):
+        _positions[i] += _velocities[i] * delta
+
+func position_snapshot() -> PackedVector2Array:
+    return _positions.duplicate()
+```
+
+The invariant is that both arrays contain the same number of entries and index i identifies the same particle in both. Returning a copy protects the model from accidental external mutation. Repeatedly copying large arrays for presentation is itself a potential bottleneck; a more advanced implementation may transfer ownership of a snapshot or update a presentation buffer directly under a carefully defined contract.
+
+Removing an element from the middle of every array shifts subsequent indices. If order does not matter, swap the last element into the vacated slot and remove the last entry instead. Stable IDs then need a mapping to current slots. Do not treat an array index as a persistent ID unless it is never reused or moved.
+
+### When to prefer objects
+
+When entities have rich, divergent behavior and modest populations, ordinary scenes and typed objects are usually easier to author and debug. A dialogue-heavy RPG may benefit much more from clear NPC state boundaries than from packing all character data into arrays. Data-oriented techniques are most useful for specific hot paths rather than as a compulsory application-wide ideology.
+
+## 7.14 - Entity Component System (ECS)
+
+An ECS is distinct from the Component pattern described in Part 2. In a typical ECS, entities are identities, components describe associated data, and systems process entities that possess the required component sets. Implementations vary in storage and query design.
+
+| Concept | Example |
+| --- | --- |
+| Entity | Integer ID 42 |
+| Component data | Position, Velocity, Health |
+| System | Movement processes entities with Position and Velocity |
+| Query | Select all entities with a particular set of components |
+| World | Owns identities, component storage and lifecycle |
+
+Godot's scene tree is not itself an ECS. A `HealthComponent` Node containing damage methods is a behavior-containing component, and that is a perfectly valid architecture. There is no need to abandon it solely because another architectural style also uses the term component.
+
+The following is a minimal entity store demonstrating the distinction. It is not an optimized general-purpose ECS.
+
+```gdscript title="entity_store.gd"
+class_name EntityStore
+extends RefCounted
+
+var _next_id: int = 1
+var _alive: Dictionary = {}
+var positions: Dictionary = {}
+var velocities: Dictionary = {}
+
+func create() -> int:
+    var id := _next_id
+    _next_id += 1
+    _alive[id] = true
+    return id
+
+func add_motion(id: int, p: Vector2, v: Vector2) -> bool:
+    if not _alive.has(id):
+        return false
+    positions[id] = p
+    velocities[id] = v
+    return true
+
+func destroy(id: int) -> void:
+    _alive.erase(id)
+    positions.erase(id)
+    velocities.erase(id)
+```
+
+```gdscript title="movement_system.gd"
+class_name MovementSystem
+extends RefCounted
+
+func step(world: EntityStore, delta: float) -> void:
+    for id in world.velocities:
+        if world.positions.has(id):
+            var p: Vector2 = world.positions[id]
+            var v: Vector2 = world.velocities[id]
+            world.positions[id] = p + v * delta
+```
+
+This demonstrates system queries and data ownership, not improved memory locality. Dictionaries introduce lookup and Variant overhead; sophisticated ECS implementations often use sparse sets or archetype/chunk storage instead. Here, the store and its authorized systems form the mutation boundary. External callers should not arbitrarily mutate the dictionaries. Structural changes must occur between system iterations or through a deferred command buffer.
+
+### Storage approaches
+
+A sparse-set style store associates entity IDs with dense component slots, allowing efficient iteration and membership checks while supporting swap-removal. Archetype storage groups entities with identical component combinations, often allowing a system to traverse matching groups efficiently. Changing an entity's composition can require moving its data between groups. These are different implementation choices, not additional requirements for understanding ECS concepts.
+
+Before adopting an ECS framework, establish the problem it is intended to solve: large homogeneous simulation, efficient queries across capabilities, or a specific requirement around data lifetime and scheduling. Evaluate editor integration, debugging, save/load, plugin maintenance, and how it integrates with Godot physics. Do not choose a framework merely because it is described as scalable.
+
+## 7.15 - Hybrid architecture: simulation models and Godot views
+
+An ECS or data-oriented subsystem does not require the entire game to use that architecture. Godot Nodes can remain responsible for physics, animation, audio and UI while a separate model manages a high-volume logical simulation.
+
+```text
+Session-owned simulation
+    Entity IDs + authoritative data
+            |
+            | snapshots / notifications
+            v
+View bridge (ID -> Node)
+            |
+            v
+Godot scene instances / MultiMesh / UI
+```
+
+A view bridge creates or removes representations and updates them from the model. This is a form of adaptation between different architectural worlds. The critical rule is that the model and view must not both independently own the same fact.
+
+For purely model-driven objects, the model owns position and the view copies it. For a collision-driven player, the `CharacterBody2D` may instead own its physical position, and a world model records the resulting persistent location at a defined synchronization boundary. Avoid a bidirectional feedback loop in which the model overwrites the physics body and the physics body immediately overwrites the model without an explicit policy.
+
+Views should use persistent logical IDs rather than relying on node names or engine instance IDs for cross-scene identity. If a view is freed, the model can survive; if an entity is removed from the model, the view bridge must remove its representation. Pooling a view does not imply reusing the previous entity's identity.
+
+## 7.16 - Gameplay effects: definitions, instances and execution
+
+Many games feature temporary or permanent effects: poison, healing, armor bonuses, quest flags, energy changes and card abilities. These effects often share the same need to evaluate requirements, execute rules, and report outcomes without forcing every affected object to understand every possible effect.
+
+Distinguish three concepts:
+
+| Concept | Example |
+| --- | --- |
+| Effect definition | Poison causes 3 damage every second for 5 seconds |
+| Active instance | Poison has 2.3 seconds remaining on entity 42 |
+| Execution | Apply one damage tick through the health owner's API |
+
+The definition is typically an editor-authored Resource. The instance holds mutable per-target state. A status system owns active instances and controls timing and removal. The affected state owner, such as a health model, enforces its own invariants.
+
+```gdscript title="poison_definition.gd"
+class_name PoisonDefinition
+extends Resource
+
+@export_range(1, 100) var damage_per_tick: int = 3
+@export_range(0.1, 60.0) var interval: float = 1.0
+@export_range(1, 100) var tick_count: int = 5
+```
+
+```gdscript title="active_poison.gd"
+class_name ActivePoison
+extends RefCounted
+
+var _interval: float
+var _damage: int
+var _remaining_ticks: int
+var _elapsed: float = 0.0
+
+func _init(definition: PoisonDefinition) -> void:
+    _interval = maxf(definition.interval, 0.1)
+    _damage = maxi(definition.damage_per_tick, 0)
+    _remaining_ticks = maxi(definition.tick_count, 0)
+
+func advance(delta: float) -> int:
+    _elapsed += maxf(delta, 0.0)
+    var total_damage := 0
+    while _elapsed >= _interval and _remaining_ticks > 0:
+        _elapsed -= _interval
+        _remaining_ticks -= 1
+        total_damage += _damage
+    return total_damage
+
+func is_finished() -> bool:
+    return _remaining_ticks == 0
+```
+
+The runtime object snapshots the authored parameters so an active poison is unaffected by subsequent edits to the definition. The status system calls `advance` and submits the returned damage to health. This example aggregates all due ticks into one damage request. That is correct only if individual hits do not independently trigger resistance, shields, reactions or other gameplay rules. If each tick matters, return an ordered list of damage commands instead.
+
+### Effect stacking and removal
+
+The effect definition alone cannot decide how two simultaneous applications interact. The system needs a policy: reject a duplicate, refresh duration, increase stack count, maintain separate instances or replace with a stronger effect. Identify effects by stable definition IDs and, when needed, by their source or instance ID.
+
+Similarly, removing a modifier should not generally mean applying an inverse operation to a previously calculated final value. If a buff multiplies speed and another effect clamps speed, dividing by the buff's multiplier later may not restore the correct result. Recalculate from the authoritative base and the remaining modifiers.
+
+## 7.17 - Modifier pipelines and evaluation order
+
+A modifier pipeline computes a result from a base value and a collection of contextual adjustments. Common applications include attack damage, movement speed, ability costs and NPC preference scores.
+
+The mathematical ordering is a gameplay decision. A base damage of 10, a flat bonus of 5 and a multiplier of 2 produce 30 if addition occurs first, or 25 if multiplication occurs first. Neither result is inherently correct; ambiguity is the problem.
+
+```gdscript title="stat_modifier.gd"
+class_name StatModifier
+extends Resource
+
+enum Operation { ADD, MULTIPLY }
+@export var operation: Operation = Operation.ADD
+@export var amount: float = 0.0
+```
+
+```gdscript title="stat_evaluator.gd"
+class_name StatEvaluator
+extends RefCounted
+
+static func evaluate(
+    base: float, modifiers: Array[StatModifier]
+) -> float:
+    var additive := 0.0
+    var multiplier := 1.0
+    for modifier in modifiers:
+        if modifier == null:
+            continue
+        match modifier.operation:
+            StatModifier.Operation.ADD:
+                additive += modifier.amount
+            StatModifier.Operation.MULTIPLY:
+                multiplier *= modifier.amount
+    return maxf(0.0, (base + additive) * multiplier)
+```
+
+This evaluator defines additive aggregation, multiplicative aggregation and a nonnegative final clamp. It does not define critical hits, armor penetration, damage types or rounding; those are separate domain decisions. Validate authored multiplier ranges according to the game rules. For example, a 20 percent boost corresponds to a multiplier of 1.2, not 0.2.
+
+A more advanced pipeline may contain explicit stages: base, flat adjustments, percentage adjustments, overrides, minimum/maximum constraints, rounding. Within a stage, priority or stable IDs can resolve ordering where transformations do not commute. A sequence of polymorphic modifier objects resembles Decorator (Part 6), but a data-oriented evaluator can be simpler when the operation set is small and stable.
+
+Keep the original base value intact. Cache the derived result using Dirty Flag only when the evaluation cost and read frequency justify doing so. If a modifier depends on the target, time or current terrain, include that context in the evaluation or invalidate the cache when it changes.
+
+## 7.18 - Requirements, effects and resolution queues
+
+A scalable rule system separates the eligibility of an action from its execution. A door may require a key and an uncompleted quest; a card may require energy and a target; an NPC dialogue option may require knowledge of a particular fact. The requirements should evaluate the current state without consuming items or changing flags as a side effect.
+
+```text
+Request action
+    -> Validate requirements
+    -> Build intended operations
+    -> Resolve / commit through state owners
+    -> Publish actual outcome
+```
+
+For a small interaction, a direct method can perform the entire operation. A queue becomes useful when effects trigger further effects, animations need a serialized sequence, or the game has explicit reaction rules. A queue is not a substitute for deciding how to handle conflicts.
+
+Consider a card that applies damage and triggers a reward when an enemy is defeated. The reward must depend on the actual defeat outcome, not merely the card's intention. If a shield absorbs the damage, a defeat-triggered reward should not occur.
+
+```gdscript title="resolution_queue.gd"
+class_name ResolutionQueue
+extends RefCounted
+
+var _pending: Array[Callable] = []
+var _resolving: bool = false
+
+func enqueue(operation: Callable) -> void:
+    _pending.append(operation)
+
+func drain(budget: int = 64) -> int:
+    if _resolving or budget <= 0:
+        return 0
+    _resolving = true
+    var resolved := 0
+    while not _pending.is_empty() and resolved < budget:
+        var operation: Callable = _pending.pop_front()
+        resolved += 1
+        if operation.is_valid():
+            operation.call()
+    _resolving = false
+    return resolved
+
+func has_pending() -> bool:
+    return not _pending.is_empty()
+```
+
+The queue consumes at most `budget` entries per drain and lets newly enqueued operations join the tail. A reentrant drain call is ignored. Invalid callbacks are discarded and count toward the budget. This is an illustrative synchronous queue, not a transaction system: callbacks must not await completion or throw the domain into a partially committed state. `pop_front()` also shifts array elements; a head cursor or ring buffer is preferable for high-volume processing.
+
+In a production card game, prefer explicit typed effect commands carrying IDs and parameters instead of arbitrary Callables if replay, persistence, inspection or network replication matters. Validate the target again when the command executes, since it may have disappeared since the request was created. Decide how trigger chains terminate; an effect that triggers itself indefinitely is a rules defect even if the queue prevents a single-frame freeze.
+
+A requirements system and an effects system may both use custom Resources as authoring definitions, but neither should implicitly store session state in shared assets. See Part 4 for data ownership and Part 3 for notification timing.
+
+## 7.19 - Determinism, replay and reproducibility
+
+Determinism means that a specified initial state and specified inputs produce the same resulting state under a defined execution environment. This is valuable for debugging, turn-based replay, procedural generation, and certain multiplayer architectures.
+
+A fixed time step alone does not establish determinism. Typical sources of variation include:
+
+- Random draws occurring in different orders.
+- Iteration or tie-breaking based on incidental object order.
+- Floating-point differences between platforms and engine versions.
+- Asynchronous task completion order.
+- Wall-clock values or rendered-frame counts entering gameplay rules.
+- Physics behavior not guaranteed identical across environments.
+
+Use a model-owned `RandomNumberGenerator` for a simulation that needs reproducible draws. Separate gameplay randomness from cosmetic randomness. A new particle animation should not change the sequence of loot or NPC decisions.
+
+```gdscript title="turn_random.gd"
+class_name TurnRandom
+extends RefCounted
+
+var _rng := RandomNumberGenerator.new()
+
+func _init(initial_seed: int) -> void:
+    _rng.seed = initial_seed
+
+func choose_index(count: int) -> int:
+    if count <= 0:
+        return -1
+    return _rng.randi_range(0, count - 1)
+
+func capture_state() -> int:
+    return _rng.state
+
+func restore_state(saved_state: int) -> void:
+    _rng.state = saved_state
+```
+
+Only restore a state previously produced by the generator. Godot does not promise that its random-number algorithm remains unchanged across all releases. A durable cross-version replay format may need a versioned algorithm or recorded outcomes. Also take care to preserve large integer RNG states exactly when serializing; JSON number conversions may lose precision, so a decimal string is one possible representation.
+
+### Replay versus snapshot
+
+A snapshot records current state. A replay records the commands needed to reconstruct a trajectory from an initial state. For example, a tactical game can record the turn number, actor ID, chosen action and target ID. Replaying these commands against the same rules should reproduce the outcome if the determinism contract holds.
+
+For debugging, compare a canonical state representation after each step. Sort IDs and normalize any representation whose ordering is not part of the rules. A checksum can reveal the first divergent step, but it is not proof of identical state unless collision concerns and serialization semantics are addressed. Record the actual differing fields to make the diagnostic actionable.
+
+Use the smallest determinism guarantee that satisfies the game. A single-player action game usually does not need bit-identical physics across platforms just to reproduce a quest bug.
+
+## 7.20 - Parallel work and engine boundaries
+
+Multithreading is an optimization technique, not a default architectural requirement. It can help when a substantial computation can be performed independently of the active scene tree: preparing terrain data, evaluating a large immutable snapshot or calculating a logical influence map.
+
+The official [Thread-safe APIs](https://docs.godotengine.org/en/stable/tutorials/performance/thread_safe_apis.html) documentation is essential reading before introducing threads. Accessing active scene-tree objects concurrently is not generally safe. Rendering, physics, navigation and Resource operations have distinct constraints, and some depend on project configuration.
+
+A useful architectural arrangement is:
+
+```text
+Main thread: capture immutable job input + revision
+Worker:      compute independent output
+Main thread: collect output, check revision, commit or discard
+```
+
+The revision check matters: an AI path calculated for a world that has since changed may no longer be relevant. Discard outdated results or define a policy for accepting stale results. The worker should not directly change the actor's scene, health or inventory.
+
+Godot's `WorkerThreadPool` provides task scheduling. This minimal example illustrates one outstanding task with an isolated input copy:
+
+```gdscript title="sum_job.gd"
+class_name SumJob
+extends RefCounted
+
+var values := PackedFloat32Array()
+var result: float = 0.0
+
+func run() -> void:
+    var total: float = 0.0
+    for value in values:
+        total += value
+    result = total
+```
+
+```gdscript title="job_controller.gd"
+extends Node
+
+var _job: SumJob
+var _task: int = -1
+
+func start_job(values: PackedFloat32Array) -> void:
+    if _task != -1:
+        return
+    _job = SumJob.new()
+    _job.values = values.duplicate()
+    _task = WorkerThreadPool.add_task(_job.run)
+
+func _process(_delta: float) -> void:
+    if _task != -1 and WorkerThreadPool.is_task_completed(_task):
+        WorkerThreadPool.wait_for_task_completion(_task)
+        print(_job.result)
+        _task = -1
+        _job = null
+
+func _exit_tree() -> void:
+    if _task != -1:
+        WorkerThreadPool.wait_for_task_completion(_task)
+        _task = -1
+        _job = null
+```
+
+The main thread does not access or mutate the job data during execution; it waits for completion before reading the result. Every submitted task is awaited for cleanup, including on node exit. The exit operation may block until the job finishes; real systems need bounded work and an appropriate shutdown policy. Summing a small array is not worth this overhead; it serves only to illustrate ownership. See [WorkerThreadPool](https://docs.godotengine.org/en/stable/classes/class_workerthreadpool.html).
+
+Parallel operations introduce synchronization costs, potential races, and less predictable timing. Profile a sequential baseline first. Do not call a blocking wait immediately after scheduling a job every frame unless the computation is specifically designed to benefit from parallel subdivisions; otherwise the main thread may simply stall.
+
+## 7.21 - Low-level engine APIs and rendering many entities
+
+Godot Nodes provide a convenient authoring and lifecycle layer. The engine also exposes lower-level APIs, including RenderingServer and PhysicsServer. For specific high-volume workloads these may remove overhead associated with maintaining individual scene nodes. They also transfer more responsibility to the developer.
+
+| Approach | Strength | Cost |
+| --- | --- | --- |
+| Ordinary scenes and nodes | Editor integration, behavior and lifecycle | Per-node overhead |
+| MultiMesh | Many visual instances of one mesh | No per-instance scene behavior or independent culling |
+| RenderingServer / PhysicsServer | Direct control over engine objects | Manual RID management and synchronization |
+| GDExtension | Native implementation of measured hot paths | Build, platform and integration complexity |
+
+A MultiMesh is particularly useful when many logical entities share a visual mesh. It does not create physics bodies, NPC brains or independent Node instances. Its visibility is managed as a batch, so spatially grouping separate MultiMeshes may improve culling for a large world.
+
+```gdscript title="particle_view.gd"
+extends MultiMeshInstance2D
+
+func display_positions(positions: PackedVector2Array) -> void:
+    if multimesh == null:
+        return
+    var count := positions.size()
+    if multimesh.instance_count != count:
+        multimesh.instance_count = count
+    for i in range(count):
+        multimesh.set_instance_transform_2d(
+            i, Transform2D(0.0, positions[i])
+        )
+```
+
+Configure a unique MultiMesh resource with `TRANSFORM_2D` and a suitable mesh before using this view. Format settings must be established before allocating instances. Do not share a mutable MultiMesh resource between views that require independent transforms. Reallocating instance capacity frequently may be expensive; a reserved capacity and `visible_instance_count` can be useful when population fluctuates.
+
+The server APIs use RIDs as handles. When allocating server objects directly, establish who owns each RID and when it is freed. A server handle is not a persistent game identity. Calls that read results from an asynchronous server can force synchronization and stall execution, so reducing node count is not a guarantee of improved performance. See [Optimization using Servers](https://docs.godotengine.org/en/stable/tutorials/performance/using_servers.html) and [Optimization using MultiMeshes](https://docs.godotengine.org/en/stable/tutorials/performance/using_multimesh.html).
+
+:::caution
+Do not migrate a complete game to low-level servers or native code before identifying a representative bottleneck. Retain ordinary scenes wherever their authoring benefits exceed their measured costs.
+:::
