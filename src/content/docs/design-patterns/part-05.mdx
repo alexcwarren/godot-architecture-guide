@@ -1,5 +1,5 @@
 ---
-title: "Part 5 — Behavioral Patterns"
+title: "Part 5 - Behavioral Patterns"
 description: "Design predictable gameplay behavior with state machines, strategies, commands, responsibility chains, behavior trees, and utility-based decision-making in Godot 4."
 sidebar:
   order: 5
@@ -8,7 +8,7 @@ tableOfContents:
   maxHeadingLevel: 3
 ---
 
-**Volume II — Design Patterns · Review draft · Godot 4 / GDScript**
+**Volume II - Design Patterns · Review draft · Godot 4 / GDScript**
 
 The four foundational chapters established where functionality belongs, how objects communicate, and who owns game state. This chapter examines how to organize the rules that determine what an entity does next.
 
@@ -20,7 +20,7 @@ By the end of this chapter, you should be able to distinguish modes, algorithms,
 Examples use typed GDScript and target single-player Godot 4 games. Most avoid APIs introduced after Godot 4.0; the optional abstract-class syntax requires Godot 4.5 or later. Snippets in different sections are independent unless explicitly identified as part of the integrated case study. Code has been reviewed conceptually but has not been executed in Godot. The AI patterns discussed here are conventional game AI, not machine learning.
 :::
 
-## 5.1 — Understanding behavioral architecture
+## 5.1 - Understanding behavioral architecture
 
 Behavioral architecture concerns the selection, execution and coordination of actions over time. A useful first step is to identify which of those responsibilities is causing difficulty.
 
@@ -62,7 +62,7 @@ Input and perception provide facts. A policy selects an intention. An executor c
 
 For instance, deciding to use a healing potion does not establish that a potion exists. The inventory remains authoritative and can reject the request. An NPC strategy must never bypass gameplay rules simply because its decision is autonomous.
 
-## 5.2 — Start with explicit rules, not a framework
+## 5.2 - Start with explicit rules, not a framework
 
 The simplest representation of a behavioral rule is often a conditional, a function or an enum. Pattern selection should follow an actual problem with these simpler tools.
 
@@ -93,7 +93,7 @@ However, adding jammed, opening, closing and broken modes changes the problem. S
 An enum-based machine is not an inferior version of a node-based machine. A switch statement is not automatically an architectural defect. Prefer the smallest representation that makes the rules explicit.
 :::
 
-## 5.3 — Finite state machines: modeling legal behavior
+## 5.3 - Finite state machines: modeling legal behavior
 
 **Intent:** Represent a bounded set of modes, the legal transitions between them, and the behavior associated with each mode.
 
@@ -146,7 +146,7 @@ A state often has three types of behavior:
 
 Distinguish these from Node lifecycle callbacks. A state node's `_ready()` is not its state-entry callback. It may enter a gameplay state many times without leaving the scene tree.
 
-## 5.4 — Implementing an enum-based state machine
+## 5.4 - Implementing an enum-based state machine
 
 This example is a small, independently testable attack cycle. It intentionally leaves damage, animation and target validation outside the model. The caller must validate an attack before requesting it.
 
@@ -227,7 +227,7 @@ This verifies phase progression but not notifications, target validity or integr
 
 Use an enum machine for a small number of modes with straightforward logic. It has minimal allocation and a highly visible transition model. Consider extracting state objects when the behavior of each state grows substantial, several entities reuse states, or a single controller becomes difficult to navigate. The number of states alone is not a sufficient reason to migrate.
 
-## 5.5 — The State pattern: encapsulating mode-specific behavior
+## 5.5 - The State pattern: encapsulating mode-specific behavior
 
 **Intent:** Give each mode an independent implementation while preserving a single authority over which mode is active.
 
@@ -391,7 +391,7 @@ A state can report its intended transition without locating another node or chan
 | Independent state implementations | Common context must be designed carefully |
 | Reusable behaviors | State IDs and transition contracts must remain compatible |
 
-## 5.6 — Choosing Nodes, Resources or RefCounted states
+## 5.6 - Choosing Nodes, Resources or RefCounted states
 
 A state machine is a behavioral abstraction, not a requirement to populate a scene tree with nodes.
 
@@ -423,7 +423,7 @@ An abstract class cannot be directly instantiated. Earlier Godot 4 versions can 
 
 See the [Godot 4.5 GDScript reference](https://docs.godotengine.org/en/4.5/tutorials/scripting/gdscript/gdscript_basics.html#abstract-classes-and-methods).
 
-## 5.7 — Hierarchical and concurrent state machines
+## 5.7 - Hierarchical and concurrent state machines
 
 A flat machine can grow awkward when several states share transition rules. Suppose walking, running and attacking all respond to stun and death. Repeating the same rules in each implementation invites drift.
 
@@ -492,7 +492,7 @@ A stack of modes is useful when the previous mode must resume after a temporary 
 
 For deeper theory, see Nystrom's [State chapter](https://github.com/munificent/game-programming-patterns/blob/master/book/state.markdown). A full HSM framework is not a prerequisite for implementing ordinary character modes.
 
-## 5.8 — Transition safety, timing and interruption
+## 5.8 - Transition safety, timing and interruption
 
 State bugs frequently arise from unclear transition policy rather than incorrect individual states.
 
@@ -548,7 +548,7 @@ This assumes an active AnimationTree with the named state machine and a reachabl
 
 See [Using AnimationTree](https://docs.godotengine.org/en/stable/tutorials/animation/animation_tree.html) and the [playback API](https://docs.godotengine.org/en/stable/classes/class_animationnodestatemachineplayback.html).
 
-## 5.9 — Strategy: interchangeable behavioral policies
+## 5.9 - Strategy: interchangeable behavioral policies
 
 **Intent:** Allow a caller to use interchangeable implementations of a policy without needing to know their internal algorithms.
 
@@ -646,7 +646,7 @@ func rank_targets(candidates: Array[Node2D], score: Callable) -> Node2D:
 
 The caller must supply a valid callable with a compatible signature and finite scores. Prefer typed Resource policies when editor authoring, named implementations, configuration and stronger contracts matter. See the [Callable API](https://docs.godotengine.org/en/stable/classes/class_callable.html) and [Strategy pattern](https://refactoring.guru/design-patterns/strategy).
 
-## 5.10 — Command: representing an action as an object
+## 5.10 - Command: representing an action as an object
 
 **Intent:** Separate the request to perform an action from its eventual execution so requests can be stored, scheduled, inspected, replayed or undone.
 
@@ -721,7 +721,7 @@ A Callable captures executable behavior and is suitable for short-lived in-memor
 
 For replay, record stable actor IDs, action kind, parameters, sequence numbers and any necessary simulation context. Reproducing a command sequence does not guarantee deterministic playback if the simulation uses uncontrolled randomness, physics or different content versions.
 
-## 5.11 — Undo, redo and command history
+## 5.11 - Undo, redo and command history
 
 Undo is a separate requirement, not an automatic property of Command. Some operations have simple inverses; others require a snapshot or a carefully designed compensating operation.
 

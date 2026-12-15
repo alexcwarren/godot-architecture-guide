@@ -1,0 +1,1085 @@
+---
+title: "Part 6 - Creational and Structural Patterns"
+description: "Create and assemble gameplay objects using factories, builders, pools, adapters, facades, decorators, composites, and other structural patterns in Godot 4."
+sidebar:
+  order: 6
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+**Volume II - Design Patterns · Review draft · Godot 4 / GDScript**
+
+Parts 1–4 established boundaries, composition, communication and state ownership. Part 5 introduced ways to organize behavior. This chapter examines two complementary problems: how objects come into existence, and how existing objects are arranged so that their implementations can vary without forcing unrelated code to change.
+
+Consider a card game. A card definition describes the card, a factory creates a playable instance, a builder might assemble a validated deck, an adapter exposes an older card implementation through a newer interface, and a decorator modifies a scoring rule. None of these patterns requires a universal card framework. Each is useful only when it addresses a distinct pressure.
+
+:::note[Example conventions]
+Examples are independent unless identified as part of the integrated case study. They use typed GDScript and ordinary Godot 4 APIs. Create each named class in its own script; avoid registering conflicting global class names from different examples in the same project. Examples have not been executed in Godot. The pattern classifications follow established object-oriented literature; specific Godot arrangements are recommendations, not engine mandates.
+:::
+
+## 6.1 - Understanding creation and structure
+
+Creational patterns organize construction: selecting implementations, supplying dependencies, validating configuration and deciding whether to allocate or reuse objects. Structural patterns organize relationships: wrapping objects, adapting contracts, exposing subsystem boundaries and composing larger structures.
+
+| Pressure | Candidate pattern |
+| --- | --- |
+| Callers repeat construction and wiring | Factory |
+| Multiple products must be mutually compatible | Abstract Factory |
+| Construction has many optional steps or validity constraints | Builder |
+| Existing templates should produce similar objects | Prototype / PackedScene |
+| One application-wide service is needed | Singleton-like Autoload |
+| Measured creation and destruction churn | Object Pool |
+| Existing interface does not match a consumer | Adapter |
+| Two dimensions of implementation vary independently | Bridge |
+| A subsystem exposes too many implementation details | Facade |
+| Behavior needs optional composable wrappers | Decorator |
+| Individual objects and nested collections need a common operation | Composite |
+| Access must be delayed or controlled | Proxy |
+
+A pattern is not a requirement to introduce a new class. A short function may provide a sufficient factory, and a scene root may already be a facade. Start by identifying the boundary that changes, then select the smallest implementation that protects it.
+
+## 6.2 - Godot-native construction and scene assembly
+
+Godot already provides a powerful construction mechanism: `PackedScene`. A scene asset is a Resource describing a node hierarchy. Instantiation produces a new hierarchy; adding the root to an active SceneTree enables its lifecycle. See [Nodes and scene instances](https://docs.godotengine.org/en/stable/tutorials/scripting/nodes_and_scene_instances.html).
+
+```gdscript title="spawner.gd"
+extends Node2D
+
+@export var enemy_scene: PackedScene
+
+func spawn_at(local_position: Vector2) -> Node2D:
+    if enemy_scene == null:
+        return null
+    var instance := enemy_scene.instantiate()
+    var enemy := instance as Node2D
+    if enemy == null:
+        instance.free()
+        return null
+    enemy.position = local_position
+    add_child(enemy)
+    return enemy
+```
+
+This is often all the creation architecture a small game needs. The caller must provide coordinates relative to the spawner. If spawning from a world-space point, convert using `to_local()` before inserting the enemy, or define an explicit world-space placement contract.
+
+Construction and activation are distinct operations. Exported scene properties and ordinary script properties can be configured before insertion. Tree-dependent operations and `@onready` references must wait until their appropriate lifecycle stage. Adding a node to an active tree may invoke its ready callbacks before `add_child()` returns. Configure required dependencies and connect signals that must observe initialization before insertion.
+
+| Operation | Architectural meaning |
+| --- | --- |
+| `SomeClass.new()` | Construct a scripted object |
+| `PackedScene.instantiate()` | Reproduce an authored node hierarchy |
+| `add_child()` | Establish tree membership and parent-managed lifetime |
+| `Resource.duplicate()` | Copy Resource properties according to engine duplication rules |
+| `queue_free()` | Schedule node destruction |
+
+A scene instance is not automatically an independent copy of every referenced Resource. Part 4 explains shared definitions, local-to-scene Resources and explicit runtime models. Do not mutate an authored asset simply because the scene using it was newly instantiated.
+
+## 6.3 - Simple Factory: centralizing construction
+
+**Intent:** Move repeated or variable construction decisions behind a focused creation operation.
+
+Suppose enemies require a definition and an initial target. Without a construction boundary, every wave spawner, scripted encounter and test scene must remember the same setup sequence. Missing one assignment can cause an initialization bug.
+
+```gdscript title="enemy_spec.gd"
+class_name EnemySpec
+extends Resource
+
+@export var scene: PackedScene
+@export var max_health: int = 10
+@export var speed: float = 80.0
+```
+
+```gdscript title="spawned_enemy.gd"
+class_name SpawnedEnemy
+extends CharacterBody2D
+
+var target: Node2D
+var health: int
+var speed: float
+
+func configure(spec: EnemySpec, initial_target: Node2D) -> void:
+    health = spec.max_health
+    speed = spec.speed
+    target = initial_target
+```
+
+```gdscript title="enemy_factory.gd"
+class_name EnemyFactory
+extends RefCounted
+
+func create(spec: EnemySpec, target: Node2D) -> SpawnedEnemy:
+    if spec == null or spec.scene == null:
+        return null
+    if spec.max_health <= 0 or spec.speed < 0.0:
+        return null
+    var root := spec.scene.instantiate()
+    var enemy := root as SpawnedEnemy
+    if enemy == null:
+        root.free()
+        return null
+    enemy.configure(spec, target)
+    return enemy
+```
+
+The factory returns a configured but unattached node. The caller decides where it belongs and must either attach it or free it. The factory could alternatively own insertion if its public contract explicitly says so. Avoid an ambiguous half-attached result.
+
+The factory does not choose encounter difficulty, manage enemy AI, or own spawned enemies. Those are separate responsibilities. For a game with one enemy scene and no shared construction rules, a direct call to `instantiate()` is preferable.
+
+A simple factory is a useful idiom but is not identical to the GoF Factory Method pattern.
+
+## 6.4 - Factory Method: varying creation through a contract
+
+**Intent:** Allow an existing workflow to delegate a creation step to a specialization.
+
+A reward dispenser might always validate the recipient, construct a reward, and offer it to the recipient. Different dispensers vary the reward creation step. The defining feature is the overridable creation operation, not the presence of a method named `create`.
+
+```gdscript title="reward_source.gd"
+class_name RewardSource
+extends RefCounted
+
+func claim() -> int:
+    var amount := _create_reward()
+    return maxi(amount, 0)
+
+func _create_reward() -> int:
+    push_error("Reward creation must be implemented")
+    return 0
+```
+
+```gdscript title="fixed_reward_source.gd"
+class_name FixedRewardSource
+extends RewardSource
+
+func _create_reward() -> int:
+    return 20
+```
+
+This deliberately small example returns a quantity rather than constructing an object; in a richer implementation the method could return a `Reward` model. If a subclass exists solely to select a different quantity, an exported value is simpler. A factory method becomes useful when the construction procedure differs, not just the data.
+
+In Godot 4.5 and later, abstract classes and methods can express required overrides. Earlier versions can use a base implementation with an explicit failure convention. See [GDScript basics](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_basics.html).
+
+## 6.5 - Abstract Factory: creating compatible families
+
+**Intent:** Supply a family of related products without making the consumer select each concrete implementation independently.
+
+Imagine a game with interchangeable input profiles. Keyboard and controller variants might each require matching input interpretation and button prompts. Selecting the prompt independently from the reader creates combinations that are valid individually but inconsistent together.
+
+A Godot-native alternative to a large factory hierarchy is an authored Resource containing a compatible family of scene assets.
+
+```gdscript title="interface_family.gd"
+class_name InterfaceFamily
+extends Resource
+
+@export var input_reader_scene: PackedScene
+@export var prompt_panel_scene: PackedScene
+
+func create_reader() -> Node:
+    if input_reader_scene == null:
+        return null
+    return input_reader_scene.instantiate()
+
+func create_panel() -> Node:
+    if prompt_panel_scene == null:
+        return null
+    return prompt_panel_scene.instantiate()
+```
+
+The composition root selects one family and obtains both products from it. In a production implementation, replace the broad `Node` return types with the actual shared reader and panel contracts and validate each root type, freeing invalid instances. The Resource is an authoring aid, not proof of semantic compatibility: test each family.
+
+A single product with variants does not need an Abstract Factory. Nor is a collection of unrelated factory methods automatically a product family. The reason to group creation is an invariant spanning the products.
+
+## 6.6 - Builder: assembling and validating complex objects
+
+**Intent:** Separate incremental construction from the final usable result. This is valuable when several configuration steps are optional, order matters, or validity requires checking the assembled result.
+
+Consider a deck for a card game. The deck must have exactly 20 cards, with at most three copies of each definition. A builder can accumulate choices without pretending that the partial deck is playable.
+
+```gdscript title="deck_builder.gd"
+class_name DeckBuilder
+extends RefCounted
+
+const DECK_SIZE: int = 20
+const COPY_LIMIT: int = 3
+var _cards: Array[StringName] = []
+
+func add_card(id: StringName) -> bool:
+    if id == &"" or _cards.size() >= DECK_SIZE:
+        return false
+    if _cards.count(id) >= COPY_LIMIT:
+        return false
+    _cards.append(id)
+    return true
+
+func build() -> Array[StringName]:
+    if _cards.size() != DECK_SIZE:
+        return []
+    return _cards.duplicate()
+```
+
+The return value is a snapshot of the selection rather than the builder's internal array. Empty is an unambiguous failure sentinel here because valid decks cannot be empty. A complete game should additionally validate IDs against a card catalog and provide useful validation messages. The final deck model must also enforce gameplay invariants; the builder is not the only possible entry point, especially when loading saved decks.
+
+A builder can create a scene, runtime object, or immutable-by-convention configuration. It need not use fluent chaining. In GDScript, a Resource with well-defined exported fields plus a single validation method is often a better authoring experience than a builder for static data.
+
+## 6.7 - Prototype and template-based construction
+
+**Intent:** Create objects from existing examples rather than reconstructing every property manually.
+
+Part 4 discussed cloning and sharing. Here the concern is selecting a construction mechanism. A PackedScene is particularly effective when designers need to author reusable object hierarchies. It reproduces authored structure, not an arbitrary snapshot of a currently running node.
+
+| Need | Prefer |
+| --- | --- |
+| Create an authored enemy | PackedScene |
+| Create a new item using shared stats | Definition plus runtime constructor |
+| Copy a customized loadout | Explicit clone operation |
+| Capture a running simulation | Explicit state snapshot |
+
+```gdscript title="loadout_model.gd"
+class_name LoadoutModel
+extends RefCounted
+
+var item_ids: Array[StringName] = []
+
+func clone() -> LoadoutModel:
+    var result := LoadoutModel.new()
+    result.item_ids = item_ids.duplicate()
+    return result
+```
+
+Because the elements are value-like identifiers, copying the array is sufficient here. If it contained mutable item instances, an explicit per-item copy policy would be needed. Copying persistent identity also needs care: a clone representing a new item must not inherit the identity of the original item by accident.
+
+See the [Resource API](https://docs.godotengine.org/en/stable/classes/class_resource.html) for duplication semantics; newer minor versions offer additional deep-copy controls. Do not assume every nested object is independent after duplication.
+
+## 6.8 - Singleton and Autoload: managing application-wide access
+
+**Intent:** Provide access to a service with a single intended instance. A conventional Singleton additionally enforces uniqueness. Godot Autoloads do not enforce that restriction; they arrange startup and global availability.
+
+Part 3 covered the communication implications. Here the question is creation and lifetime. An Autoload is appropriate when application startup must establish a service that should outlive ordinary scene transitions, such as platform settings or a transition coordinator. A new game session, by contrast, should generally create a fresh session model.
+
+```gdscript title="settings_service.gd"
+extends Node
+
+signal volume_changed(value: float)
+var _volume: float = 1.0
+
+func get_volume() -> float:
+    return _volume
+
+func set_volume(value: float) -> void:
+    var next := clampf(value, 0.0, 1.0)
+    if is_equal_approx(next, _volume):
+        return
+    _volume = next
+    volume_changed.emit(_volume)
+```
+
+Register this script as an Autoload named `SettingsService` only if that lifecycle matches the game. The example stores a preference; applying it to audio buses and persisting it are additional responsibilities that should be deliberately assigned. Alternatively, a persistent application root can own a settings instance and inject it into its consumers.
+
+Global accessibility increases the number of potential callers, not the clarity of ownership. Prefer explicit dependencies in reusable models and tests. See [Autoloads versus regular nodes](https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html).
+
+## 6.9 - Object Pool: reusing expensive instances
+
+**Intent:** Reuse objects whose frequent allocation, setup or destruction creates a measured runtime cost. Pooling trades simpler lifecycles and lower retained memory for potentially more predictable runtime allocation.
+
+A pool is not inherently faster. Godot already manages many engine allocations. Profile representative workloads before implementing one. In particular, a pool of physics objects that remain active may cost more than ordinary instantiation and deletion.
+
+A pool must define its capacity, acquisition failure policy, activation/reset behavior, release policy and ownership. The simplest useful laboratory is a pool of visual effects rather than collision-enabled projectiles.
+
+```gdscript title="pooled_flash.gd"
+class_name PooledFlash
+extends Node2D
+
+signal expired(flash: PooledFlash)
+var _remaining: float = 0.0
+var active: bool = false
+
+func activate(at: Vector2, duration: float) -> void:
+    position = at
+    _remaining = maxf(duration, 0.001)
+    active = true
+    show()
+    set_process(true)
+
+func deactivate() -> void:
+    active = false
+    _remaining = 0.0
+    hide()
+    set_process(false)
+
+func _process(delta: float) -> void:
+    if not active:
+        return
+    _remaining -= delta
+    if _remaining <= 0.0:
+        deactivate()
+        expired.emit(self)
+```
+
+```gdscript title="flash_pool.gd"
+class_name FlashPool
+extends Node2D
+
+@export var flash_scene: PackedScene
+@export var capacity: int = 16
+var _available: Array[PooledFlash] = []
+
+func _ready() -> void:
+    if flash_scene == null:
+        return
+    for i in range(maxi(capacity, 0)):
+        var root := flash_scene.instantiate()
+        var flash := root as PooledFlash
+        if flash == null:
+            root.free()
+            push_error("Expected PooledFlash scene")
+            break
+        flash.deactivate()
+        flash.expired.connect(_release)
+        add_child(flash)
+        _available.append(flash)
+
+func play_at(local_point: Vector2) -> bool:
+    if _available.is_empty():
+        return false
+    var flash: PooledFlash = _available.pop_back()
+    flash.activate(local_point, 0.2)
+    return true
+
+func _release(flash: PooledFlash) -> void:
+    if flash.get_parent() != self or flash.active:
+        return
+    if not _available.has(flash):
+        _available.append(flash)
+```
+
+Create a Node2D scene with a visible Sprite2D child and the `PooledFlash` root script. Assign it to the pool. The pool owns its children for their entire lifetime, and clients receive only a success result, not a reference that they might retain across reuse. A flash must not be externally freed or reparented. The exhaustion policy drops cosmetic effects; that policy would be unacceptable for authoritative gameplay attacks.
+
+This example has no timers, tweens or collision shapes. Real physics pools require disabling collision participation and monitoring as appropriate, respecting deferred property changes during physics callbacks, clearing velocity, resetting timers and animations, cancelling stale asynchronous work and avoiding duplicate signal connections. A reused node does not normally run `_ready()` again. A generation token can prevent delayed callbacks from acting on a later activation of the same object.
+
+### Measuring whether pooling helps
+
+Compare normal creation with pooling at several representative loads. Record frame-time spikes, retained memory and active object counts, using the same hardware, effect lifetime and workload. Include the cost of pool warm-up. If the benefit is negligible, retain the simpler lifecycle. See [Godot's performance guidance](https://docs.godotengine.org/en/stable/tutorials/performance/index.html).
+
+## 6.10 - Adapter: translating incompatible contracts
+
+**Intent:** Let an existing implementation satisfy the interface expected by a consumer without forcing either side to know the other's details.
+
+Suppose a targeting system expects a normalized threat score, but a legacy NPC model provides danger on a scale from zero to 100. Rather than scattering conversion logic throughout callers, introduce an adapter at the boundary.
+
+```gdscript title="threat_source.gd"
+class_name ThreatSource
+extends RefCounted
+
+func score() -> float:
+    push_error("ThreatSource.score not implemented")
+    return 0.0
+```
+
+```gdscript title="legacy_danger.gd"
+class_name LegacyDanger
+extends RefCounted
+
+var danger_percent: int = 0
+```
+
+```gdscript title="legacy_threat_adapter.gd"
+class_name LegacyThreatAdapter
+extends ThreatSource
+
+var _legacy: LegacyDanger
+
+func _init(legacy: LegacyDanger) -> void:
+    _legacy = legacy
+
+func score() -> float:
+    return clampf(_legacy.danger_percent / 100.0, 0.0, 1.0)
+```
+
+```gdscript
+var legacy := LegacyDanger.new()
+legacy.danger_percent = 70
+var source: ThreatSource = LegacyThreatAdapter.new(legacy)
+print(source.score()) # approximately 0.7
+```
+
+The adapter depends on both contracts; the consumer depends only on `ThreatSource`. The conversion belongs in one place. In a real interface migration, consider error semantics, units, lifetime and asynchronous behavior, not merely method names. If both implementations are under your control and there is no compatibility requirement, changing the old interface may be simpler.
+
+Adapters are particularly useful at add-on boundaries, external data formats and integration points between independently developed gameplay systems.
+
+## 6.11 - Bridge: independent variation of abstraction and implementation
+
+**Intent:** Separate two independently varying dimensions that would otherwise multiply subclasses.
+
+Imagine notifications with different meanings (quest completed, item collected) and different delivery channels (HUD, log, accessibility output). A subclass for every combination creates a combinatorial hierarchy. A bridge lets the notification abstraction use a channel implementation.
+
+```gdscript title="message_channel.gd"
+class_name MessageChannel
+extends RefCounted
+
+func deliver(text: String) -> void:
+    push_error("No channel implementation: " + text)
+```
+
+```gdscript title="console_channel.gd"
+class_name ConsoleChannel
+extends MessageChannel
+
+func deliver(text: String) -> void:
+    print(text)
+```
+
+```gdscript title="game_notice.gd"
+class_name GameNotice
+extends RefCounted
+
+var _channel: MessageChannel
+
+func _init(channel: MessageChannel) -> void:
+    _channel = channel
+
+func quest_completed(quest_name: String) -> void:
+    _channel.deliver("Quest completed: " + quest_name)
+
+func item_collected(item_name: String) -> void:
+    _channel.deliver("Collected: " + item_name)
+```
+
+A richer notice hierarchy could vary the formatting while the channel hierarchy varies delivery. The example shows the separation through methods rather than unnecessary notice subclasses. If the only variation is one interchangeable algorithm, Strategy may describe the design more accurately. Bridge is useful when both dimensions need to evolve.
+
+## 6.12 - Facade: exposing a subsystem boundary
+
+**Intent:** Provide a smaller, task-oriented interface over a complex subsystem.
+
+Suppose equipping an item involves checking inventory ownership, validating slot compatibility, updating equipment and rebuilding derived stats. UI should not need to reproduce that workflow. A facade can expose a single meaningful operation and keep the detailed components behind it.
+
+```text
+Equipment panel ── request_equip(item_id) ──> Equipment facade
+                                              ├── Inventory query
+                                              ├── Slot validation
+                                              ├── Equipment mutation
+                                              └── Derived-stat invalidation
+```
+
+The facade should not bypass the state owners' invariants. If equipping requires several changes to be atomic, validate and coordinate them within the domain rather than assuming a forwarding method creates a transaction.
+
+A minimal complete example is a door root that hides its internal animation and collision wiring.
+
+```gdscript title="door_facade.gd"
+class_name DoorFacade
+extends Node2D
+
+signal opened
+@export var barrier: CollisionShape2D
+@export var animation: AnimationPlayer
+var _open: bool = false
+
+func is_open() -> bool:
+    return _open
+
+func open() -> bool:
+    if _open or barrier == null or animation == null:
+        return false
+    _open = true
+    barrier.set_deferred("disabled", true)
+    animation.play(&"open")
+    opened.emit()
+    return true
+```
+
+Assign a shape belonging to a physics body and an AnimationPlayer containing an `open` animation. The public event here represents logical opening, not animation completion or immediate physics synchronization. A game that permits entry only after animation completion needs a distinct opening state and completion event. Naming and timing are part of the facade contract.
+
+A facade differs from an adapter: an adapter reconciles a specific incompatible contract; a facade intentionally offers a higher-level interface. A mediator coordinates peers, whereas a facade presents an entry point to a subsystem. One object can play more than one of these roles, but avoid using the names interchangeably when explaining the design.
+
+## 6.13 - Decorator: combining optional behavior
+
+**Intent:** Extend an object's behavior by wrapping it in another object that honors the same contract. Wrappers can be composed without defining a subclass for every combination of features.
+
+A damage calculation might include a difficulty multiplier, a critical hit multiplier, a flat bonus and a damage cap. If every combination becomes a distinct subclass, the implementation grows quickly. A decorator provides a different approach: each wrapper transforms the result of an underlying calculation.
+
+```gdscript title="damage_rule.gd"
+class_name DamageRule
+extends RefCounted
+
+func evaluate(base_damage: float) -> float:
+    return maxf(base_damage, 0.0)
+```
+
+```gdscript title="scaled_damage.gd"
+class_name ScaledDamage
+extends DamageRule
+
+var _inner: DamageRule
+var _factor: float
+
+func _init(inner: DamageRule, factor: float) -> void:
+    _inner = inner
+    _factor = maxf(factor, 0.0)
+
+func evaluate(base_damage: float) -> float:
+    return _inner.evaluate(base_damage) * _factor
+```
+
+```gdscript title="bonus_damage.gd"
+class_name BonusDamage
+extends DamageRule
+
+var _inner: DamageRule
+var _bonus: float
+
+func _init(inner: DamageRule, bonus: float) -> void:
+    _inner = inner
+    _bonus = bonus
+
+func evaluate(base_damage: float) -> float:
+    return maxf(_inner.evaluate(base_damage) + _bonus, 0.0)
+```
+
+```gdscript
+var base := DamageRule.new()
+var first: DamageRule = ScaledDamage.new(BonusDamage.new(base, 5.0), 2.0)
+var second: DamageRule = BonusDamage.new(ScaledDamage.new(base, 2.0), 5.0)
+print(first.evaluate(10.0))  # 30
+print(second.evaluate(10.0)) # 25
+```
+
+The outer decorator receives the result of the inner decorator. Consequently, the structure determines the evaluation order. This is a gameplay rule, not an implementation accident. Document who assembles the chain and which modifiers are permitted to surround others.
+
+```text
+ScaledDamage (x2)
+    └── BonusDamage (+5)
+          └── DamageRule (base)
+
+Evaluation: base → bonus → scale
+```
+
+A decorator must preserve the contract expected by the consumer. If the original operation is pure, adding an unexpected side effect (such as subtracting health) breaks the contract. If the wrapped operation produces notifications, a decorator must decide whether it forwards, transforms or suppresses those notifications.
+
+### Decorators versus modifier pipelines
+
+A list of modifiers processed in an explicit sequence is often easier to inspect in the Godot editor than nested wrappers. For example, a character statistics system may collect modifiers in additive and multiplicative phases, applying each phase according to a documented stacking policy. That design is a pipeline rather than necessarily a Decorator pattern.
+
+Use decorators when clients need to treat the original object and extended object identically, especially when wrappers may surround operations before and after execution. Prefer a pipeline when the important requirement is ordering a collection of numerical transformations. Use a single formula if modifiers are few and fixed.
+
+## 6.14 - Composite: operating uniformly on trees of objects
+
+**Intent:** Give individual objects and collections of those objects a common interface so that nested structures can be evaluated without special-case traversal in every caller.
+
+Godot's scene tree supplies hierarchical structure and some recursive operations. That does not mean every scene hierarchy automatically implements the domain-specific Composite pattern. A gameplay composite needs a meaningful common operation across leaves and containers.
+
+Consider a quest condition that succeeds when all its child conditions succeed. Each child can itself be a group of conditions. A composite permits the quest evaluator to treat both groups and leaves as conditions.
+
+```gdscript title="quest_condition.gd"
+class_name QuestCondition
+extends Resource
+
+func is_met(flags: Dictionary) -> bool:
+    push_error("QuestCondition.is_met must be implemented")
+    return false
+```
+
+```gdscript title="quest_flag_condition.gd"
+class_name QuestFlagCondition
+extends QuestCondition
+
+@export var flag: StringName
+
+func is_met(flags: Dictionary) -> bool:
+    return flags.get(flag, false) == true
+```
+
+```gdscript title="all_quest_conditions.gd"
+class_name AllQuestConditions
+extends QuestCondition
+
+@export var children: Array[QuestCondition] = []
+
+func is_met(flags: Dictionary) -> bool:
+    for child in children:
+        if child == null or not child.is_met(flags):
+            return false
+    return true
+```
+
+```gdscript title="any_quest_conditions.gd"
+class_name AnyQuestConditions
+extends QuestCondition
+
+@export var children: Array[QuestCondition] = []
+
+func is_met(flags: Dictionary) -> bool:
+    for child in children:
+        if child != null and child.is_met(flags):
+            return true
+    return false
+```
+
+An authored condition can express a requirement such as:
+
+```text
+ALL
+├── has_met_guard
+└── ANY
+    ├── has_pass
+    └── has_permission
+```
+
+The quest system receives only the root condition and evaluates it against a dictionary supplied by the state owner. The example treats that dictionary as read-only by convention. A richer game should expose a focused query interface rather than granting rules unrestricted access to mutable state.
+
+The example intentionally uses the usual logical identity values: an empty ALL group succeeds, and an empty ANY group fails. If an empty group indicates incomplete content in your game, reject it during content validation instead. Null children likewise deserve validation instead of silently relying on runtime semantics.
+
+:::caution[Recursive structures]
+Resource graphs can share children and may accidentally contain cycles. This example assumes an acyclic authored graph. Validate content before evaluating it: track the current recursion path, reject a repeated node on that path and distinguish this from a shared leaf used by two independent branches. Consider a depth limit for externally supplied data. Do not create strongly referenced cycles among RefCounted objects or Resources.
+:::
+
+The same pattern applies to nested inventory containers, objectives, tactical unit formations, scene-independent UI models and effect groups. It is unnecessary when a single flat collection already expresses every required combination.
+
+### Composite versus Chain of Responsibility
+
+A composite is typically evaluated recursively and represents a part–whole relationship. A responsibility chain represents an ordered sequence of handlers that may handle or pass on a request. Both can contain multiple objects, but their intended semantics differ. A behavior tree (Part 5) often uses Composite-like structures with additional execution status and tick semantics.
+
+## 6.15 - Proxy: controlling access to another object
+
+**Intent:** Provide a substitute for an object that controls access, delays construction, caches an expensive operation, or enforces an access boundary while maintaining the expected contract.
+
+A lazy proxy is useful when a costly object might never be needed. A game could defer loading an optional portrait until a character's dialogue panel is opened.
+
+```gdscript title="portrait_source.gd"
+class_name PortraitSource
+extends RefCounted
+
+func get_texture() -> Texture2D:
+    return null
+```
+
+```gdscript title="lazy_portrait_source.gd"
+class_name LazyPortraitSource
+extends PortraitSource
+
+var _path: String
+var _texture: Texture2D
+var _attempted: bool = false
+
+func _init(path: String) -> void:
+    _path = path
+
+func get_texture() -> Texture2D:
+    if not _attempted:
+        _attempted = true
+        if ResourceLoader.exists(_path, "Texture2D"):
+            _texture = ResourceLoader.load(_path, "Texture2D") as Texture2D
+    return _texture
+
+func invalidate() -> void:
+    _attempted = false
+    _texture = null
+```
+
+A consumer receives a `PortraitSource` without knowing whether it represents an already-loaded asset or a delayed load. The proxy caches failure as well as success until invalidated; the UI should handle a missing texture with a fallback.
+
+This implementation does not perform asynchronous loading. The first access may stall the main thread. For genuinely large assets, use an explicit loading state and Godot's [background loading APIs](https://docs.godotengine.org/en/stable/tutorials/io/background_loading.html). A proxy must not conceal latency if the consumer needs to know whether the operation has completed. Godot's own resource cache also means that wrapping every texture in a custom cache may add little value.
+
+Other proxies can enforce a permission check, count access, or represent a remote entity. Client-side proxies are not security authorities in multiplayer games. Authorization must be enforced by the authoritative system.
+
+## 6.16 - Flyweight and structural sharing revisited
+
+Part 4 introduced Flyweight as a way to separate shared definitions from per-instance state. In this chapter it is worth distinguishing structural sharing from wrapping and pooling.
+
+```text
+Card instance A ──┐
+Card instance B ──┼── Shared CardDefinition
+Card instance C ──┘
+```
+
+Every instance has its own identity, owner and temporary modifiers. The shared definition contains the authored name, artwork and cost. Flyweight reduces redundant information, whereas a pool reuses complete runtime instances at different times. A decorator composes behavior around a contract. These can coexist, but they address different costs.
+
+Do not turn a Resource into a global mutable store in order to share it. Treat configuration as immutable by convention unless shared mutation is intentional. When an instance needs a customized property, decide whether that value belongs to its runtime model, an explicitly copied definition or a separate modifier.
+
+## 6.17 - Comparing structural patterns by their contracts
+
+Several patterns look nearly identical at the code level: each object holds a reference to another object and calls it. The difference is the reason for the relationship and what the consumer is allowed to assume.
+
+| Pattern | Interface presented | Primary relationship |
+| --- | --- | --- |
+| Adapter | A different contract | Translate an incompatible implementation |
+| Decorator | The same contract | Extend behavior through wrapping |
+| Proxy | The same contract | Control access or realization |
+| Facade | A simplified subsystem contract | Hide implementation detail |
+| Bridge | An abstraction with implementation dependency | Separate independent variation |
+| Composite | Common leaf and container contract | Represent recursive composition |
+| Strategy | An interchangeable policy contract | Select a behavioral algorithm |
+| Mediator | Coordination contract | Manage peer interactions |
+
+For example, a wrapper around an inventory could translate an old interface (Adapter), enforce access (Proxy), add logging while preserving the operation (Decorator), or expose a higher-level purchase operation (Facade). Naming it `InventoryWrapper` does not establish the intended semantics. A useful name communicates what the wrapper guarantees.
+
+Likewise, a parent node is not automatically a mediator just because it owns children. Its responsibility must actually be coordination. Use pattern vocabulary to explain architectural intent rather than to classify every script.
+
+## 6.18 - Integrated case study: a configurable card encounter
+
+This laboratory combines creation and structural patterns in a deliberately small domain. It models playing a card against a single target. It does not implement a complete deck, turn manager, targeting system or animation pipeline.
+
+### Requirements and boundaries
+
+The player has energy. A card has authored damage and cost and may require world flags. Each card instance can be used once. A combat model owns target health and available energy. Damage calculation can be extended independently of card creation. A public encounter operation must validate eligibility before spending resources, and notify observers only after the operation commits.
+
+The design uses shared definitions (Flyweight), a runtime factory, recursive requirements (Composite), damage decorators, and a small Facade. It deliberately does not use Singleton, Builder or Object Pool: none is necessary for the requirements.
+
+```text
+Composition root
+    ├── CardCatalog-like authored definition array
+    ├── EncounterCardFactory
+    ├── EncounterModel (owns health, energy, flags)
+    └── EncounterFacade
+          ├── validates card and requirement tree
+          ├── evaluates DamageRule wrapper chain
+          ├── commits through EncounterModel
+          └── emits card_played after commit
+```
+
+Reuse `QuestCondition`, `QuestFlagCondition`, `AllQuestConditions`, `AnyQuestConditions`, `DamageRule`, `ScaledDamage` and `BonusDamage` from Sections 6.13–6.14. Create the following additional scripts. They use the same class names as shown here, not the unrelated examples from previous chapters.
+
+### Step 1 - Separate authored definitions from card instances
+
+```gdscript title="encounter_card_definition.gd"
+class_name EncounterCardDefinition
+extends Resource
+
+@export var id: StringName
+@export var energy_cost: int = 1
+@export var damage: float = 10.0
+@export var requirement: QuestCondition
+```
+
+```gdscript title="encounter_card.gd"
+class_name EncounterCard
+extends RefCounted
+
+var definition: EncounterCardDefinition
+var used: bool = false
+
+func _init(data: EncounterCardDefinition) -> void:
+    definition = data
+```
+
+```gdscript title="encounter_card_factory.gd"
+class_name EncounterCardFactory
+extends RefCounted
+
+func create(data: EncounterCardDefinition) -> EncounterCard:
+    if data == null or data.id == &"":
+        return null
+    if data.energy_cost < 0 or data.damage < 0.0:
+        return null
+    if not is_finite(data.damage):
+        return null
+    return EncounterCard.new(data)
+```
+
+The definition is shared and treated as read-only. Each factory call produces a separate runtime instance. There is no persistent identity in this bounded laboratory; a complete card game would also need authoritative zone membership and stable instance identifiers. The factory's validation is useful even if assets were created in the Inspector, since editor ranges and exported types cannot express every domain rule.
+
+### Step 2 - Define the authoritative encounter model
+
+```gdscript title="encounter_model.gd"
+class_name EncounterModel
+extends RefCounted
+
+var _health: int = 100
+var _energy: int = 3
+var _flags: Dictionary = {}
+var _hand: Array[EncounterCard] = []
+
+func get_health() -> int:
+    return _health
+
+func get_energy() -> int:
+    return _energy
+
+func set_flag(id: StringName, value: bool) -> void:
+    _flags[id] = value
+
+func flags_snapshot() -> Dictionary:
+    return _flags.duplicate()
+
+func add_card(card: EncounterCard) -> bool:
+    if card == null or card.used or _hand.has(card):
+        return false
+    _hand.append(card)
+    return true
+
+func owns(card: EncounterCard) -> bool:
+    return _hand.has(card)
+
+func commit_play(card: EncounterCard, damage: int) -> bool:
+    if card == null or card.used or not owns(card):
+        return false
+    if card.definition == null or _health <= 0 or damage < 0:
+        return false
+    var cost := card.definition.energy_cost
+    if cost < 0 or cost > _energy:
+        return false
+    _energy -= cost
+    _health = maxi(0, _health - damage)
+    card.used = true
+    _hand.erase(card)
+    return true
+```
+
+The model owns the authoritative mutations. This example uses a convention that a card belongs to only one encounter and that only the facade requests `commit_play()`. GDScript does not enforce private methods. For a full game, enforce zone ownership centrally and ensure every mutation entry point applies the same eligibility rules. The snapshot is safe for the flat Boolean flags used here; it is not a general deep-copy mechanism.
+
+### Step 3 - Expose an encounter operation
+
+```gdscript title="encounter_facade.gd"
+class_name EncounterFacade
+extends RefCounted
+
+signal card_played(card_id: StringName, health: int, energy: int)
+
+var _model: EncounterModel
+var _damage_rule: DamageRule
+var _resolving: bool = false
+
+func _init(model: EncounterModel, damage_rule: DamageRule) -> void:
+    _model = model
+    _damage_rule = damage_rule
+
+func try_play(card: EncounterCard) -> bool:
+    if _resolving or card == null or card.used:
+        return false
+    if not _model.owns(card) or card.definition == null:
+        return false
+    var data := card.definition
+    if _model.get_health() <= 0:
+        return false
+    if data.energy_cost < 0 or data.energy_cost > _model.get_energy():
+        return false
+    _resolving = true
+    if data.requirement != null:
+        if not data.requirement.is_met(_model.flags_snapshot()):
+            _resolving = false
+            return false
+    var amount := _damage_rule.evaluate(data.damage)
+    if not is_finite(amount) or amount < 0.0:
+        _resolving = false
+        return false
+    # Cap at remaining health before converting to an integer.
+    var damage := roundi(minf(amount, float(_model.get_health())))
+    if not _model.commit_play(card, damage):
+        _resolving = false
+        return false
+    card_played.emit(data.id, _model.get_health(), _model.get_energy())
+    _resolving = false
+    return true
+```
+
+The facade owns the workflow and a guard against recursive calls during synchronous notifications. The guard stays active through notification delivery. The model commits state before the signal is emitted, so a listener sees the completed operation. The rules are expected to be synchronous, pure calculations and queries. If a future requirement or damage policy modifies state or yields, this contract must change: the guard is not a general transaction or thread-safety mechanism.
+
+The example has two phases: eligibility and damage evaluation, followed by commit and notification. Failure before commit leaves the model unchanged. More complex games may need transaction plans, explicit failure codes, rollback or action queues. Do not use a facade as a substitute for those semantics.
+
+### Step 4 - Assemble and exercise the laboratory
+
+Attach the following script to an empty Node. No visual assets are required.
+
+```gdscript title="encounter_lab.gd"
+extends Node
+
+func _ready() -> void:
+    var model := EncounterModel.new()
+    var factory := EncounterCardFactory.new()
+    var rule: DamageRule = ScaledDamage.new(
+        BonusDamage.new(DamageRule.new(), 5.0), 2.0
+    )
+    var facade := EncounterFacade.new(model, rule)
+    facade.card_played.connect(_on_card_played)
+
+    var permission := QuestFlagCondition.new()
+    permission.flag = &"trained"
+    var data := EncounterCardDefinition.new()
+    data.id = &"heavy_strike"
+    data.energy_cost = 2
+    data.damage = 10.0
+    data.requirement = permission
+
+    var first := factory.create(data)
+    var second := factory.create(data)
+    if first == null or second == null:
+        push_error("Invalid card definitions")
+        return
+    model.add_card(first)
+    model.add_card(second)
+
+    print(facade.try_play(first)) # false: missing flag
+    model.set_flag(&"trained", true)
+    print(facade.try_play(first)) # true: 30 damage, 1 energy left
+    print(facade.try_play(first)) # false: already used
+    print(facade.try_play(second)) # false: insufficient energy
+    print(second.used) # false: independent instance state
+
+func _on_card_played(id: StringName, health: int, energy: int) -> void:
+    print(id, " health=", health, " energy=", energy)
+```
+
+| Operation | Expected health | Expected energy | First used | Second used |
+| --- | ---: | ---: | --- | --- |
+| Initialize | 100 | 3 | No | No |
+| Attempt without flag | 100 | 3 | No | No |
+| Enable flag and play | 70 | 1 | Yes | No |
+| Replay first | 70 | 1 | Yes | No |
+| Attempt second | 70 | 1 | Yes | No |
+
+Only the successful play should emit `card_played`. The first console message for that successful call comes from the synchronous signal handler, before the caller prints the returned Boolean.
+
+### Step 5 - Evolve the architecture intentionally
+
+Try replacing the damage rule with the base rule. No changes to the factory or encounter model should be necessary. Then replace the single flag condition with an ALL group containing two flags. No changes to the facade should be necessary. Finally, reverse the decorator order and predict the new damage before running the laboratory.
+
+These are meaningful tests of the boundaries. A pattern has achieved its purpose when the change it was designed to accommodate stays within the expected portion of the codebase.
+
+The laboratory still has limitations. A card's public fields can be mutated by callers, the model is single-threaded, content must be validated before use, and persistent identity is omitted. In a complete game, add constraints where actual features require them. Do not confuse an illustrative architecture with a production-ready card engine.
+
+## 6.19 - Construction failures, ownership and cleanup
+
+Creation APIs are contracts, including their failure paths. Godot's Nodes and reference-counted objects differ in how lifetime is managed. A factory that creates a Node and then discovers invalid configuration must free that unattached node; allowing the local variable to go out of scope is not enough. A successfully returned unattached node also requires a clear owner.
+
+| Result | Caller responsibility |
+| --- | --- |
+| RefCounted model | Retain a reference while needed |
+| Resource definition | Treat shared data according to its mutation policy |
+| Unattached Node | Attach it or free it |
+| Attached Node | Respect parent-managed lifetime and deletion contract |
+| Pool lease | Return through the pool's protocol; do not free independently |
+
+Prefer validating cheap conditions before allocating objects. When construction involves multiple resources, establish who cleans up partially constructed results. In dynamically created scenes, `Node.owner` is relevant when packing or saving scene content; it is not the same as runtime parent ownership.
+
+Avoid relying on `assert()` for invalid content that may reach a release build. Assertions help detect programming mistakes during development. Runtime validation and explicit error results are needed when a failure is an ordinary possibility.
+
+A factory can return a nullable typed object when failure needs no explanation. When callers need to report the reason, return a small result object or another explicit error contract. Avoid using one ambiguous Boolean to represent success, partial success and deferred completion.
+
+## 6.20 - Testing and measuring creational and structural patterns
+
+A pattern should provide observable benefits, not only cleaner-looking diagrams.
+
+| Pattern | Useful verification |
+| --- | --- |
+| Factory | Valid inputs produce configured independent instances; invalid inputs fail cleanly |
+| Abstract Factory | Every authored family produces compatible products |
+| Builder | Invalid partial results cannot be published; completed results do not alias draft state |
+| Prototype | Intended values are copied; identity and mutable state follow explicit rules |
+| Pool | Reacquisition resets state, exhaustion is safe, repeated cycles do not leak |
+| Adapter | Units, failure behavior and edge cases match the consumer contract |
+| Facade | Invalid operations do not partially mutate state |
+| Decorator | Wrapper order and edge cases are deterministic |
+| Composite | Nested groups, empty groups and malformed content follow defined semantics |
+| Proxy | Loading, caching, failure and invalidation behave as documented |
+
+Use simple independent RefCounted tests for domain logic when possible. Test scene assembly and physics behavior in an actual SceneTree. A test of `PackedScene.instantiate()` alone cannot demonstrate that a node works after entering the tree.
+
+The [Godot profiler](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/the_profiler.html) and external profiling tools can help diagnose performance. For object pooling in particular, measure frame time rather than just average FPS: intermittent creation spikes may be the reason the pool is worth its retained memory. Conversely, a pool that improves a synthetic benchmark but complicates every real gameplay operation may be a poor choice.
+
+## 6.21 - Architectural anti-patterns and decision reference
+
+| Anti-pattern | Better starting point |
+| --- | --- |
+| Factory for every call to `new()` | Ordinary construction until repeated setup or variation warrants a boundary |
+| Giant factory that knows every game feature | Feature-scoped factories or authored scene definitions |
+| Builder for three straightforward exported values | Resource configuration or constructor |
+| Cloning all Resources indiscriminately | Explicit configuration and instance-state separation |
+| Singleton for every system | Appropriate lifetime and dependency injection |
+| Pooling every projectile before profiling | Instantiate and free first, measure realistic workloads |
+| Wrappers that silently change contracts | Document semantics and test substitutability |
+| Facade that performs every subsystem's internal work | Focused workflow and authoritative state owners |
+| Recursive composites with unvalidated cycles | Validate authored graphs and define evaluation semantics |
+| Lazy proxy that hides an expensive blocking operation | Explicit loading state when latency matters |
+| Pattern class names without a concrete motivation | Describe the architectural pressure first |
+
+### Decision aid
+
+Start with the operation that is difficult to change. If construction is repeated, ask whether an ordinary factory function would centralize it. If the problem is an incompatible contract, adapt at the boundary. If behavior is optional and must preserve the same interface, consider a decorator. If the concern is combining requirements or nested objects, consider a composite. If unrelated consumers know too much about a subsystem, consider a facade. If the problem is performance, measure it before selecting a specialized lifetime model.
+
+Patterns can be introduced incrementally. An enemy factory can begin as a method in a level script, then move into a feature-specific class when a second caller appears. A damage rule can begin as a function, then become a configurable strategy or pipeline when the number of variants justifies it.
+
+## 6.22 - Practical exercises
+
+### Exercise A - Scene factory laboratory
+
+Create two enemy definitions and use the same factory to instantiate both into a small test level. Do not implement combat or AI beyond what is necessary to observe configuration.
+
+Acceptance criteria:
+
+- Both scenes are configured before `_ready()` observes their values.
+- Each instance maintains independent health.
+- An invalid scene root or definition fails without leaving an orphan Node.
+- The caller determines spawn placement using a documented coordinate convention.
+- Adding a third compatible definition does not require changing the factory.
+
+### Exercise B - Visual effect pool
+
+Implement the visual pool from Section 6.9 and compare it with ordinary creation and destruction. Use the same effect duration and spawn rate in both versions.
+
+Acceptance criteria:
+
+- Capacity is explicit, and exhaustion produces no error.
+- Inactive effects are invisible and do not process updates.
+- Reusing a flash starts with a fresh duration and position.
+- Repeated cycles do not increase the number of pool children or duplicate signal connections.
+- Record a representative frame-time and memory comparison and justify keeping or removing the pool.
+
+### Exercise C - Nested quest conditions
+
+Create two flag conditions and combine them with ALL and ANY groups. Author a nested condition using the Inspector. Include a test of empty groups and invalid content.
+
+Acceptance criteria:
+
+- One public evaluation method handles both leaves and groups.
+- Requirements do not modify the supplied game state.
+- Expected results are verified for every combination of the two flags.
+- Empty groups follow a documented policy.
+- A validation pass rejects null children and recursive cycles before gameplay evaluation.
+
+### Exercise D - Card encounter extension
+
+Implement Section 6.18. Add a second card definition, then introduce a damage cap decorator. Do not add a full inventory, deck editor, turn manager or UI.
+
+Acceptance criteria:
+
+- A failed play does not spend energy or emit a success event.
+- A successful play changes health, energy and card ownership before notifying observers.
+- Two cards sharing a definition remain independent runtime instances.
+- Reversing two decorators produces the expected numerical difference.
+- Adding a new requirement or damage wrapper does not require modifying the facade.
+
+### Reflection
+
+For each exercise, identify the change the pattern made easier, the extra complexity it introduced, and the simpler alternative you could have used. If a pattern does not produce a tangible benefit at this scale, explain what future requirement would justify it. The objective is architectural judgment, not collecting pattern implementations.
+
+## 6.23 - Chapter summary
+
+Creation and structure are independent architectural concerns. Godot's PackedScenes, Resources, node hierarchy and reference-counted objects already cover many common cases. The patterns in this chapter become useful when those mechanisms need a more explicit construction or collaboration contract.
+
+A factory owns construction policy, not the lifetime of every object it creates. A builder protects the distinction between partial and valid results. A pool deliberately changes lifetime semantics. An adapter translates contracts. A facade establishes a simpler subsystem interface. Decorators and composites allow behavior and structure to be assembled without multiplying subclasses. A proxy controls access while preserving an expected interface.
+
+:::tip[Architectural principle]
+Choose a pattern because of a specific dependency, construction invariant, variation requirement or measured cost. Use the engine's ordinary capabilities until the added abstraction earns its place.
+:::
+
+Part 7 moves into patterns that address game-loop scheduling, simulation, spatial queries, data-oriented processing, gameplay effects and other problems particularly common in games.
+
+## 6.24 - Chapter references
+
+The following official engine references support the Godot-specific behavior discussed in this chapter. Use the version selector to match your installed engine when necessary.
+
+- Godot - [Nodes and scene instances](https://docs.godotengine.org/en/stable/tutorials/scripting/nodes_and_scene_instances.html): scene creation and lifetime.
+- Godot - [PackedScene](https://docs.godotengine.org/en/stable/classes/class_packedscene.html): scene templates and instantiation.
+- Godot - [Node](https://docs.godotengine.org/en/stable/classes/class_node.html): lifecycle, ownership and processing.
+- Godot - [Resource](https://docs.godotengine.org/en/stable/classes/class_resource.html): sharing and duplication behavior.
+- Godot - [Scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html): scene boundaries and dependencies.
+- Godot - [Autoloads versus regular nodes](https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html): global accessibility and lifetime trade-offs.
+- Godot - [Singletons (Autoload)](https://docs.godotengine.org/en/stable/tutorials/scripting/singletons_autoload.html): engine implementation.
+- Godot - [Background loading](https://docs.godotengine.org/en/stable/tutorials/io/background_loading.html): asynchronous resource loading.
+- Godot - [Performance](https://docs.godotengine.org/en/stable/tutorials/performance/index.html): profiling and optimization guidance.
+
+### Architectural literature and supplementary reading
+
+- Gamma, Helm, Johnson and Vlissides - *Design Patterns: Elements of Reusable Object-Oriented Software* (Addison-Wesley, 1994). Foundational reference for the classic creational and structural patterns.
+- Robert Nystrom - [Game Programming Patterns](https://gameprogrammingpatterns.com/): game-oriented applications and trade-offs, particularly [Prototype](https://gameprogrammingpatterns.com/prototype.html), [Singleton](https://gameprogrammingpatterns.com/singleton.html), [Object Pool](https://gameprogrammingpatterns.com/object-pool.html) and [Flyweight](https://gameprogrammingpatterns.com/flyweight.html). These chapter links are supplied as further reading; their individual pages were not independently retrieved during this installment.
+- Alexander Shvets - [Design Patterns catalog](https://refactoring.guru/design-patterns/catalog): accessible explanations of classic patterns, including the distinction between [Adapter](https://refactoring.guru/design-patterns/adapter) and [Facade](https://refactoring.guru/design-patterns/facade).
+
+The examples, decision tables, exercises and card encounter laboratory are original educational synthesis. They are not official Godot architecture requirements and have not been runtime-tested.

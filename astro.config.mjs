@@ -24,6 +24,7 @@ export default defineConfig({
 					label: 'Volume II - Design Patterns',
 					items: [
 						{ slug: 'design-patterns/part-05' },
+						{ slug: 'design-patterns/part-06' },
 					],
 				},
 				{
