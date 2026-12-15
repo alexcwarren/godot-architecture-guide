@@ -1,0 +1,518 @@
+---
+title: "Appendix B - Architectural Decision Guide"
+description: "Practical decision trees, trade-offs and implementation defaults for Godot 4 game architecture."
+sidebar:
+  order: 2
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+Use this appendix when you know what you want a feature to do but are unsure where it belongs or how to implement it. [Appendix A](/godot-architecture-guide/appendices/appendix-a/) indexes named patterns; this appendix helps you choose architectural mechanisms before committing to a pattern.
+
+The recommendations are defaults, not engine requirements. Start with the simplest design that preserves the game's rules, makes ownership clear, and accommodates the variation you actually need.
+
+## B.1 - Find your decision
+
+| Question | Go to |
+| --- | --- |
+| What should this script extend? | [B.2 - Implementation type](#b2--choose-an-implementation-type) |
+| Should I extract a component or use inheritance? | [B.3 - Composition and inheritance](#b3--composition-and-inheritance) |
+| Who should own this behavior or state? | [B.4 - Responsibility](#b4--place-responsibility), [B.5 - State](#b5--assign-state-ownership-and-lifetime) |
+| Should I use a signal, method or event bus? | [B.6 - Communication](#b6--choose-a-communication-mechanism) |
+| How should I obtain a dependency? | [B.7 - Dependencies](#b7--supply-and-resolve-dependencies) |
+| Should this be an Autoload? | [B.8 - Global access](#b8--decide-whether-to-use-an-autoload) |
+| When should this code run? | [B.9 - Execution](#b9--choose-an-execution-model) |
+| How should behavior vary? | [B.10 - Behavior](#b10--choose-a-behavior-model) |
+| How should I create objects? | [B.11 - Construction](#b11--construct-and-initialize-objects) |
+| How should I store and restore gameplay? | [B.12 - Persistence](#b12--model-data-and-persistence) |
+| How should I organize the whole project? | [B.13 - Application](#b13--organize-the-application) |
+| Should I optimize or refactor? | [B.14 - Performance](#b14--respond-to-performance-pressure), [B.15 - Abstraction](#b15--decide-whether-to-extract-an-abstraction) |
+| How do I know my decision works? | [B.16 - Verification](#b16--verify-the-decision) |
+
+## B.2 - Choose an implementation type
+
+### Decision tree
+
+```text
+Does the functionality need a scene-tree lifecycle,
+physics participation or engine callbacks?
+  YES → Node or an appropriate specialized Node
+  NO  → Does it need editor-authored, serializable configuration?
+          YES → Resource
+          NO  → Does it hold runtime state or interchangeable behavior?
+                  YES → RefCounted
+                  NO  → Function or static method
+```
+
+This is a first-pass heuristic. A health model can be a Node for Inspector-based composition or RefCounted for independent runtime logic. A Resource can contain behavior as well as data. Choose based on the obligations of the implementation, not its name.
+
+| Type | Prefer for | Watch for |
+| --- | --- | --- |
+| `Node2D`, `Node3D`, `Control` | Spatial entities and presentation | Transform, layout and lifetime dependencies |
+| `Area2D`, `CharacterBody2D`, etc. | Engine physics capabilities | Collision rules and processing context |
+| `Node` | Scene-owned controller, timer-driven component | Unnecessary tree dependencies |
+| `Resource` | Weapon definitions, requirements, effects, policies | Shared mutable state and copying semantics |
+| `RefCounted` | Inventory, combat calculations, conversation sessions | Reference cycles and stale Node references |
+| `Object` | Explicitly managed special integration | Manual lifetime management |
+| Static method | Stateless calculation | Hidden dependence on global state |
+| `PackedScene` | Authored hierarchy to instantiate | It is a template, not the live scene instance |
+
+### Worked decision: a card
+
+A card definition needs authored cost, name and effect configuration: use a Resource. An individual card has an instance ID and temporary cost: use a runtime model. A card displayed in a hand responds to mouse input and layout: use a Control scene. Playing a card is a command handled by the encounter model. There is no need to make all four responsibilities part of one Node.
+
+:::caution
+Serializable does not mean automatically suitable as a save format. A Resource can store properties, but persistent gameplay still needs stable identity, validation and an explicit compatibility policy.
+:::
+
+**Read:** [Part 1, sections 1.3–1.4](/godot-architecture-guide/foundations/part-01/), [Part 2, section 2.4](/godot-architecture-guide/foundations/part-02/), [Part 4, sections 4.2–4.5](/godot-architecture-guide/foundations/part-04/).
+
+## B.3 - Composition and inheritance
+
+| If the variation is… | Start with | Escalate when |
+| --- | --- | --- |
+| Different numeric values or assets | Exported properties or Resource | Many authored variants warrant reusable definitions |
+| Different optional capabilities | Composition | Components need meaningful subsystem coordination |
+| Different implementation of one contract | Script inheritance or Strategy | Callers need interchangeable implementations |
+| Different variants of a stable authored hierarchy | Scene inheritance | Structural divergence makes separate composed scenes clearer |
+| One short, tightly related behavior | One script | Concrete maintenance or testing pressure appears |
+
+### Component extraction test
+
+A candidate component should have an identifiable responsibility, a small public contract, a clear owner for its state and a defined lifecycle. Reuse helps justify extraction but is not mandatory: a complex independently testable responsibility can merit its own boundary even with one consumer.
+
+Do not extract acceleration, deceleration and maximum speed into separate components merely because each can be named. Keep them together if they implement one locomotion policy. Conversely, health and input have distinct reasons to change and can often be separated.
+
+### Where should coordination live?
+
+```text
+Player
+├── Locomotion     ← coordinates movement, dash, knockback
+├── Combat         ← coordinates attack and targeting
+├── Health         ← owns health rules
+└── Presentation   ← reacts to committed behavior
+```
+
+The root determines entity-level policies, such as disabling locomotion after death. A regeneration component may call health directly; the root need not relay that operation unless it owns a relevant policy.
+
+**Read:** [Part 2, sections 2.3, 2.6, 2.12 and 2.16](/godot-architecture-guide/foundations/part-02/).
+
+## B.4 - Place responsibility
+
+Ask what the behavior guarantees rather than what feature name it belongs to. One feature can span multiple responsibilities.
+
+| Responsibility | Natural starting owner |
+| --- | --- |
+| Detect a nearby interactable | Player sensor or interaction detector |
+| Choose which target to interact with | Interaction controller |
+| Determine eligibility | Requirement policy evaluated against context |
+| Spend a key and unlock a door together | Interaction coordinator with a defined transaction boundary |
+| Store authoritative door state | World or session model, if persistent |
+| Change collision and sprite after unlocking | Door scene presentation |
+| Track quest objectives | Quest model |
+| Connect quest, inventory and world commands | Session-level coordinator |
+| Read/write save files | Persistence service |
+| Display failure reason | UI |
+
+### Boundary test
+
+If changing an animation requires editing inventory rules, the boundaries are likely wrong. If adding a new interaction requires editing every interactable, consider configurable rules. If all the code concerns one small operation and splitting it makes the operation harder to follow, keep it cohesive until a better boundary emerges.
+
+Prefer a feature's local owner before promoting it to a gameplay system. Prefer a session-level coordinator before creating an application-wide manager. A coordinator is justified by the policy it enforces, not by the number of objects it references.
+
+**Read:** [Part 2, section 2.13](/godot-architecture-guide/foundations/part-02/), [Part 8, sections 8.1–8.2 and 8.21](/godot-architecture-guide/building-games/part-08/).
+
+## B.5 - Assign state ownership and lifetime
+
+### Lifetime decision tree
+
+```text
+Should the fact survive destruction of its current entity?
+  NO  → Entity-owned runtime state
+  YES → Should it survive leaving the current level?
+          NO  → Level or encounter model
+          YES → Should it reset when a new game begins?
+                  YES → Session model
+                  NO  → Application/profile state
+```
+
+A separate question is whether the fact must survive application shutdown. If so, define its persistent representation; an Autoload alone cannot provide disk persistence.
+
+| Fact | Authority | Typical lifetime |
+| --- | --- | --- |
+| Enemy current health | Health model | Entity, or session if persistent |
+| Base weapon damage | Weapon definition | Shared content |
+| Equipped item instance | Equipment model | Session or entity |
+| Remaining cooldown | Ability runtime state | Entity or encounter |
+| Opened permanent door | World-state model | Session |
+| NPC belief about a rumor | NPC knowledge model | Session |
+| Master volume | Settings model | Application/profile |
+| Health bar value | Derived presentation, not authority | Screen |
+
+### Mutation rules
+
+For each authoritative fact, specify its valid range, the operations that may change it, and when observers may see it. Multiple callers are fine if all follow the same mutation contract. Multiple independent owners are not.
+
+When a change affects several facts, establish a transaction boundary: validate all prerequisites, commit the necessary changes, then notify. For instance, unlocking a door must not consume a key if the door is already unlocked. If a commit can fail midway, define recovery or design the commit to be non-failing after validation.
+
+**Read:** [Part 1, sections 1.6 and 1.9](/godot-architecture-guide/foundations/part-01/), [Part 4, sections 4.8–4.11](/godot-architecture-guide/foundations/part-04/), [Part 9, sections 9.9–9.10](/godot-architecture-guide/building-games/part-09/).
+
+## B.6 - Choose a communication mechanism
+
+```text
+Need an answer now?                → Query method/property
+Need a known object to do work?    → Direct command method
+Need to announce a completed fact? → Signal
+Need mandatory multi-step work?     → Coordinator with explicit calls
+Need a future ordered operation?    → Command/event queue
+Need discovery by role?             → Group or registry
+Need distant optional observers?    → Scoped event bus, if warranted
+```
+
+| Mechanism | Main benefit | Main cost |
+| --- | --- | --- |
+| Direct call | Explicit receiver and result | Caller knows the contract |
+| Signal | Emitter need not know observers | Timing, connection and semantic dependencies |
+| Callable | Supply an operation without naming its implementation | Less visible contract than a dedicated typed object |
+| Mediator | Predictable cross-object coordination | Coordinator can accumulate responsibilities |
+| Event bus | Many independent subscribers across boundaries | Hidden producers, consumers and scope |
+| Event queue | Controlled phase and ordering | Latency, stale payloads, overflow policy |
+
+### Example: one attack, several consequences
+
+```gdscript
+# Illustrative fragment: health and HUD are supplied dependencies.
+var applied: bool = health.take_damage(attack_damage)
+if applied:
+    # Mandatory follow-up belongs in the coordinating operation.
+    pass
+```
+
+The fragment assumes a damage API that returns success; adapt it to the actual health contract. A health-changed signal can update the HUD, play audio or record diagnostics. If awarding a reward is mandatory for the attack's successful completion, do not depend on an optional subscriber being present. Coordinate that operation explicitly.
+
+:::caution
+Normal signal connections can execute synchronously. Deferred connections change scheduling, not thread safety. Establish valid state before notifying and never rely on unrelated listeners executing in a particular order.
+:::
+
+### Scope test
+
+Use a component signal within an entity, an entity signal within a level, or a session-scoped event bus when truly independent session features must subscribe. A global bus is not required merely because nodes live in different branches.
+
+**Read:** [Part 3, sections 3.2–3.5, 3.8 and 3.12–3.16](/godot-architecture-guide/foundations/part-03/).
+
+## B.7 - Supply and resolve dependencies
+
+| Relationship | Default |
+| --- | --- |
+| Root accesses its own internal sprite | `$Sprite2D` |
+| Stable internal named node | Scene-unique `%Name` where ownership scope permits |
+| Scene-authored dependency on another component | Typed exported reference |
+| Required dependency of a RefCounted model | Constructor argument |
+| Runtime-configured scene | Configure after instantiation, before entering the tree when required |
+| Replaceable AI target | Property or explicit setter |
+| Operation-specific target or context | Method parameter |
+| Find many nodes by role | Group |
+| Find a persistent entity by ID | Registry/catalog with explicit ownership |
+| Platform or algorithm varies | Narrow contract plus injected implementation |
+
+A known mandatory dependency is usually better supplied than discovered. Discovery is useful when the identity cannot be known in advance, such as selecting a nearby target. A group is not a guarantee of uniqueness or readiness.
+
+### Example: spawn a configured enemy
+
+```gdscript
+# Fragment inside a level controller; Enemy is a project class.
+func spawn_enemy(scene: PackedScene, target: Node2D) -> void:
+    var instance := scene.instantiate()
+    var enemy := instance as Enemy
+    if enemy == null:
+        instance.free()
+        return
+    enemy.target = target
+    add_child(enemy)
+```
+
+The level knows why the target is supplied; the enemy need not search the application hierarchy. The target may later be freed or replaced, so the enemy must handle that lifecycle. The example assumes `Enemy.target` is a property that can be assigned before `_ready()`.
+
+**Read:** [Part 2, sections 2.7–2.10](/godot-architecture-guide/foundations/part-02/), [Part 3, sections 3.6–3.9 and 3.16](/godot-architecture-guide/foundations/part-03/).
+
+## B.8 - Decide whether to use an Autoload
+
+```text
+Must it exist independently of the current scene?
+  NO  → Own it in the relevant scene or model.
+  YES → Can a persistent Main or Session own it?
+          YES → Prefer that owner unless global access is justified.
+          NO  → Is application-wide automatic availability appropriate?
+                  YES → Consider Autoload.
+                  NO  → Reconsider the lifetime and dependency design.
+```
+
+| Candidate | Recommendation |
+| --- | --- |
+| Audio settings shared by all screens | Application service; Autoload can be appropriate |
+| Platform integration | Application service with narrow interface |
+| Current encounter enemies | Encounter-owned state |
+| Campaign inventory | Session-owned model |
+| Scene transition coordinator | Persistent Main or focused Autoload depending on shell design |
+| Global event bus for every action | Prefer local or session-scoped communication first |
+| Save file access | Ordinary service or application service; global access optional |
+
+An Autoload survives normal current-scene replacement, but its mutable data does not automatically reset on new game or persist to disk. If a session-owned object is stored in an Autoload, explicitly release and replace it at session boundaries.
+
+:::tip
+Test whether the feature can run as an isolated scene and whether two independent sessions can exist in a test. If global dependencies prevent those operations, consider supplying dependencies explicitly.
+:::
+
+**Read:** [Part 3, sections 3.10–3.12](/godot-architecture-guide/foundations/part-03/), [Part 9, sections 9.7–9.9](/godot-architecture-guide/building-games/part-09/). See also [Godot: Autoloads versus regular nodes](https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html).
+
+## B.9 - Choose an execution model
+
+| Work | Starting mechanism |
+| --- | --- |
+| Physics body movement | `_physics_process(delta)` |
+| Cosmetic updates tied to rendered frames | `_process(delta)` or animation/tween |
+| Periodic event | Timer or elapsed-time accumulator |
+| Turn-based rules | Explicit advance-turn command |
+| Input-driven action | Input callback or polling as appropriate, translated into intent |
+| Ordered interacting capabilities | Coordinator invokes steps explicitly |
+| Large simultaneous simulation | Phased update and next-state buffers |
+| Costly independent planning | Scheduled/time-sliced jobs; parallelize only with safe boundaries |
+
+Avoid calling `move_and_slide()` from multiple independent movement components in the same tick. Resolve competing intents first. Ordinary independent callbacks are fine when their relative order is not a gameplay rule.
+
+A fixed physics timestep improves consistency but does not by itself guarantee deterministic replay. Random-number use, ordering, engine physics and floating-point behavior also matter.
+
+**Read:** [Part 2, section 2.11](/godot-architecture-guide/foundations/part-02/), [Part 7, sections 7.2–7.7 and 7.12](/godot-architecture-guide/design-patterns/part-07/), [Godot: Idle and Physics Processing](https://docs.godotengine.org/en/stable/tutorials/scripting/idle_and_physics_processing.html).
+
+## B.10 - Choose a behavior model
+
+| Need | Start with | Escalation trigger |
+| --- | --- | --- |
+| A few straightforward conditions | `if` or `match` | Rules become hard to reason about independently |
+| Mutually exclusive modes | Enum-based FSM | Mode-specific implementation grows or repeats |
+| Complex mode hierarchy | State objects or hierarchical FSM | Shared transitions or substates become substantial |
+| Interchangeable algorithm | Strategy | Multiple policies need a stable contract |
+| Action needs to be queued, replayed or undone | Command | Direct call no longer captures its lifetime |
+| Nested authored conditions | Requirements plus Composite | Conditions recur across content |
+| Contextual sequence of tasks | Behavior tree | Branching and running tasks outgrow direct orchestration |
+| Competing NPC needs | Utility selector | Ranking and tuning become more useful than fixed priority |
+
+Decision-making and execution may use different mechanisms. An NPC can select a goal with utility scoring and execute it through a state machine. Eligibility must still be validated when the action executes; a high score is not permission.
+
+**Read:** [Part 5](/godot-architecture-guide/design-patterns/part-05/) and [Appendix A](/godot-architecture-guide/appendices/appendix-a/).
+
+## B.11 - Construct and initialize objects
+
+| Situation | Prefer |
+| --- | --- |
+| Designer-authored node hierarchy | PackedScene instantiation |
+| Simple runtime model | `.new()` with required constructor dependencies |
+| Repeated construction with validation | Focused factory |
+| Incremental complex assembly | Builder if intermediate steps are meaningful |
+| Many variants sharing content | Resource definition plus independent instances |
+| Expensive, frequent creation and destruction | Pool only after measuring and defining reset behavior |
+
+### Initialization sequence
+
+1. Construct or instantiate.
+2. Supply configuration and pre-tree dependencies.
+3. Enter the scene tree when appropriate.
+4. Complete local initialization.
+5. Bind dependent components and synchronize their initial state.
+6. Activate gameplay when the necessary objects are ready.
+
+`@onready` references are not initialized merely because a PackedScene was instantiated. A parent receives `_ready()` after its children's ordinary synchronous ready callbacks, but not necessarily after work that those callbacks suspended with `await`. Use an explicit completion contract for asynchronous preparation.
+
+Pooling requires more than hiding a node: reset state, processing, collision participation, timers, references and pending callbacks as appropriate. If this contract is expensive to maintain and ordinary instantiation meets the budget, do not pool.
+
+**Read:** [Part 2, section 2.10](/godot-architecture-guide/foundations/part-02/), [Part 6, sections 6.2–6.9 and 6.19](/godot-architecture-guide/design-patterns/part-06/).
+
+## B.12 - Model data and persistence
+
+| Data kind | Representation | Key question |
+| --- | --- | --- |
+| Authored shared definition | Resource | Can all consumers treat it as read-only? |
+| Independent mutable instance | RefCounted or Node-owned state | Who changes it? |
+| Derived statistic | Calculation; cache only if justified | When is it invalidated? |
+| Runtime entity identity | Explicit ID | Must it survive node replacement? |
+| Persistent record | Versioned data snapshot | Can it be validated without a loaded scene? |
+| Temporary operation context | Parameters or short-lived object | Is the data valid for the operation's duration? |
+
+For an inventory, use counts when items are indistinguishable; use unique instances for durability, randomized attributes or independent equipment identity. Add slot or grid constraints only if they are gameplay rules.
+
+### Save/load decision sequence
+
+```text
+Identify persistent facts and stable IDs
+  → Capture a consistent snapshot
+  → Encode with schema version
+  → Write using a defined recovery policy
+  → On load: decode, migrate, validate
+  → Construct candidate state and world
+  → Replace live session only when preparation succeeds
+```
+
+Do not treat NodePaths, runtime object IDs or Resource UIDs as interchangeable with persistent gameplay IDs. Asset identity and the identity of a particular NPC or sword are different concerns. Do not deserialize untrusted object graphs when plain validated data will suffice.
+
+**Read:** [Part 4, sections 4.12–4.16](/godot-architecture-guide/foundations/part-04/), [Part 8, sections 8.7–8.9](/godot-architecture-guide/building-games/part-08/), [Part 9, sections 9.17–9.18](/godot-architecture-guide/building-games/part-09/).
+
+## B.13 - Organize the application
+
+| Requirement | Starting architecture |
+| --- | --- |
+| Small arcade or puzzle game | Ordinary scene replacement |
+| Shared menus and transition presentation | Persistent Main with screen host |
+| Inventory and quests survive level changes | Session model plus replaceable world branch |
+| Continuous large world | Chunk or region streaming with explicit lifetime policy |
+| Multiple game modes | Application shell constructs mode-specific sessions |
+
+Organize files by feature first; introduce shared modules when reuse is real. Within a feature, distinguish gameplay rules, presentation and infrastructure when those responsibilities have different reasons to change. A strict multilayer framework is not a prerequisite.
+
+```text
+actors/player/       player scene and scripts
+features/combat/     rules and combat coordination
+features/dialogue/   definitions and conversation model
+session/             session assembly and lifetime
+ui/                  shared screens and presentation
+persistence/         snapshot storage and migration
+```
+
+This is an illustrative organization, not a directory template to create before writing gameplay. Keep feature-specific UI and resources close to their feature when convenient.
+
+**Read:** [Part 2, section 2.15](/godot-architecture-guide/foundations/part-02/), [Part 9, sections 9.2–9.7 and 9.11–9.15](/godot-architecture-guide/building-games/part-09/).
+
+## B.14 - Respond to performance pressure
+
+Start by reproducing a representative workload, establishing a budget and profiling. At 60 rendered frames per second, the nominal frame interval is about 16.7 ms; that is not a guaranteed CPU or GPU budget for any particular subsystem.
+
+| Measured problem | First intervention | Possible specialized approach |
+| --- | --- | --- |
+| Repeated unchanged calculations | Remove redundant work | Dirty Flag |
+| All-pairs proximity search | Narrow candidate search | Spatial grid or native physics query |
+| Bursts of planning work | Distribute work over time | Time slicing, simulation LOD |
+| Expensive churn of short-lived scenes | Measure creation and cleanup | Object Pool |
+| Many identical visual instances | Reduce rendering overhead | MultiMesh |
+| Large homogeneous simulation | Batch work and measure data layout | Packed arrays, hybrid model, ECS |
+| Independent CPU-heavy work | Remove unnecessary work first | WorkerThreadPool with safe data ownership |
+| Increasing memory over repeated sessions | Inspect surviving nodes and references | Repair ownership; pooling is not a leak fix |
+
+Validate correctness and compare the same workload before and after changing architecture. ECS is not inherently faster in every implementation; benchmark the actual data layout and queries. Parallel work introduces synchronization costs and engine API restrictions. Do not move scene-tree operations to worker threads indiscriminately.
+
+**Read:** [Part 7, sections 7.8–7.15 and 7.20–7.23](/godot-architecture-guide/design-patterns/part-07/), [Part 10, sections 10.16–10.21](/godot-architecture-guide/building-games/part-10/).
+
+## B.15 - Decide whether to extract an abstraction
+
+Use the following sequence when considering a new component, service, interface or framework.
+
+```text
+Can the current implementation satisfy the requirement clearly?
+  YES → Keep it; document meaningful constraints.
+  NO  → Identify the actual pressure.
+        Is there a coherent boundary with a useful contract?
+          NO  → Simplify or reorganize the existing implementation.
+          YES → Extract the smallest useful boundary.
+                Test behavior and compare maintenance cost.
+```
+
+| Pressure | Candidate improvement | Avoid by default |
+| --- | --- | --- |
+| Two systems duplicate one stable rule | Shared function or model | Universal rule engine |
+| Several policies vary independently | Strategy | Deep subclass combinations |
+| Root script coordinates unrelated domains | Focused subsystem coordinators | One global manager |
+| UI and gameplay are entangled | Separate state owner and presentation | Rewriting all scenes |
+| Hard-to-test external dependencies | Inject a dependency or isolate an adapter | Interfaces around every class |
+| Uncertain future requirement | Preserve a clear local contract | Implementing every speculative extension |
+
+A small amount of duplication can be preferable to a premature shared abstraction when the two implementations are still evolving differently. Conversely, a known invariant or persistence contract deserves care even before multiple consumers exist.
+
+**Read:** [Part 2, sections 2.16–2.17](/godot-architecture-guide/foundations/part-02/), [Part 10, sections 10.22–10.25](/godot-architecture-guide/building-games/part-10/).
+
+## B.16 - Verify the decision
+
+Choose a test that directly addresses the architectural risk.
+
+| Risk | Verification |
+| --- | --- |
+| Shared mutable Resource | Instantiate two objects; mutate one; verify the other remains unchanged |
+| Hidden scene dependency | Run the scene in isolation with supplied test dependencies |
+| Ambiguous state owner | Trace every mutation path and test invariants |
+| Signal order or reentrancy | Connect observers that query or attempt mutation during notification |
+| Partial gameplay transaction | Exercise every rejection path and verify no unintended state change |
+| Stale callbacks | Replace the session or scene while a request is pending |
+| Save incompatibility | Load previous, corrupt and unsupported snapshots |
+| Performance regression | Compare repeatable representative workloads |
+| Architectural overreach | Implement the next actual feature and evaluate the files and contracts affected |
+
+### Lightweight decision record
+
+```text
+Decision:
+Current requirement:
+Observed problem / constraint:
+Options considered:
+Selected approach and why:
+State owner and lifetime:
+Dependency and execution contracts:
+Known trade-offs:
+Verification:
+Revisit when:
+```
+
+For a small feature this can be a short comment or issue note. For decisions affecting save compatibility, module boundaries or simulation semantics, a repository document may be worthwhile. Do not require a formal record for every script.
+
+**Read:** [Part 10, sections 10.3–10.15 and 10.25](/godot-architecture-guide/building-games/part-10/).
+
+## B.17 - Worked decisions across a feature
+
+### A locked door with alternative requirements
+
+Requirement: the player may enter using a key or permission from a guard. The door remains unlocked after changing levels.
+
+| Decision | Starting implementation | Reason |
+| --- | --- | --- |
+| Detection | Area2D or ray-based detector | Requires engine spatial facilities |
+| Eligibility | Direct conditional initially | Two stable alternatives are easy to read |
+| Configurable variants | Requirement Resources, if multiple doors need distinct combinations | Avoid editing the interaction executor for each door |
+| Persistent fact | Session-owned door state keyed by gameplay ID | Must survive scene destruction |
+| Mutation | Session interaction operation | Validate possession/permission and commit key consumption and unlock together |
+| Feedback | Signal after successful commit | Door and UI update without owning the rule |
+
+Do not start with a universal interaction framework. First prove this door works, including a failed attempt and returning to the level. Extract reusable requirements when a second meaningful content variation appears.
+
+### An NPC with evolving dialogue
+
+Requirement: a merchant reacts differently depending on what they believe about the player, and those beliefs persist.
+
+Separate objective world facts from NPC knowledge. Store authored personality and dialogue definitions in Resources; store individual beliefs and conversation progress in runtime models. Pass a context into eligibility or choice scoring. Keep the dialogue UI reactive. A direct conditional may be enough for the first two reactions; a Strategy or utility selector becomes more compelling when several competing responses must be authored and tuned. Do not give the NPC direct access to all world facts merely for convenience, if limited knowledge is a gameplay rule.
+
+Verify two merchants can share the same definition while maintaining different beliefs, and that loading a save restores the correct individual state. See [Part 8, sections 8.14–8.17](/godot-architecture-guide/building-games/part-08/).
+
+### A card played during combat
+
+Requirement: play a card if it belongs to the current hand and energy is sufficient, apply its effect, then remove it from the hand.
+
+A shared card definition describes cost and effect, a runtime instance owns identity and temporary modifiers, and an encounter operation validates the current hand and energy. The operation resolves the effect and commits all required changes before notifying UI. A command object becomes useful if play requests must be queued or replayed; it is unnecessary if the action is immediately executed and no history is needed.
+
+Verify duplicate requests do not spend energy twice, invalid requests leave state unchanged, and two copies of the same definition are distinguishable. See [Part 6, section 6.18](/godot-architecture-guide/design-patterns/part-06/).
+
+## B.18 - Sources and scope
+
+The decision trees and examples are synthesized recommendations based on the main handbook, not formal rules of Godot. They assume primarily single-player Godot 4 games. Multiplayer authority, rollback networking and distributed persistence introduce additional constraints not covered by these defaults.
+
+Engine-specific references:
+
+- [Godot best practices](https://docs.godotengine.org/en/stable/tutorials/best_practices/index.html)
+- [Scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html)
+- [Autoloads versus regular nodes](https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html)
+- [Node API and lifecycle](https://docs.godotengine.org/en/stable/classes/class_node.html)
+- [Idle and Physics Processing](https://docs.godotengine.org/en/stable/tutorials/scripting/idle_and_physics_processing.html)
+- [Project organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/project_organization.html)
+- [CPU optimization](https://docs.godotengine.org/en/stable/tutorials/performance/cpu_optimization.html)
+- [Optimization using Servers](https://docs.godotengine.org/en/stable/tutorials/performance/using_servers.html)
+
+For detailed pattern theory and further references, consult [Appendix A](/godot-architecture-guide/appendices/appendix-a/) and the reference sections of Parts 1–10.
+
+:::tip[Default architecture in one sentence]
+Keep authored definitions separate from independent runtime state; place rules with their authority, supply dependencies explicitly, coordinate mandatory operations directly, notify observers after commitment, and increase complexity only when requirements or measurements justify it.
+:::
