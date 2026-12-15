@@ -1,0 +1,672 @@
+---
+title: "Appendix A - Design Pattern Quick Reference"
+description: "Find an appropriate Godot 4 architecture pattern by problem, intent, implementation and trade-offs."
+sidebar:
+  order: 1
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+Use this appendix during development when a concrete architectural problem arises. It indexes the patterns and related techniques taught in the ten main chapters, rather than requiring you to remember their names first. Each entry links to the corresponding handbook sections for detailed explanations and typed GDScript examples.
+
+:::tip[Start with the problem]
+Choose the simplest mechanism that satisfies the current requirement. A direct call, a small conditional, a typed reference or a shared Resource may already be sufficient. Patterns are vocabulary for decisions, not mandatory layers.
+:::
+
+## A.1 - Find a pattern by problem
+
+| If you need to… | Start here | Consider when complexity grows |
+| --- | --- | --- |
+| Share health across unrelated actors | [Component](#component) | [Mediator](#mediator) |
+| Supply a known dependency | [Dependency Injection](#dependency-injection) | [Composition Root](#composition-root) |
+| Update UI after a state change | [Observer](#observer) | [Event Bus / Event Aggregator](#event-bus--event-aggregator) |
+| Coordinate required gameplay actions | [Mediator](#mediator) | [Facade](#facade) |
+| Find a dynamically selected service | [Service Locator](#service-locator) | [Composition Root](#composition-root) |
+| Delay processing until a known phase | [Event Queue](#event-queue) | [Command](#command) |
+| Manage mutually exclusive behavior | [State / FSM](#state--fsm) | [Hierarchical / Concurrent FSM](#hierarchical--concurrent-fsm) |
+| Swap an algorithm | [Strategy](#strategy) | [Bridge](#bridge) |
+| Represent a queued player action | [Command](#command) | [Event Queue](#event-queue) |
+| Find the first handler that accepts a request | [Chain of Responsibility](#chain-of-responsibility) | [Requirements and Effects](#requirements-and-effects) |
+| Keep workflow order while varying steps | [Template Method](#template-method) | [Strategy](#strategy) |
+| Build nested quest prerequisites | [Composite](#composite) | [Requirements and Effects](#requirements-and-effects) |
+| Select contextual NPC activities | [Behavior Tree](#behavior-tree) | [Utility AI](#utility-ai) |
+| Rank competing NPC needs | [Utility AI](#utility-ai) | [State / FSM](#state--fsm) |
+| Construct configured enemies | [Simple Factory](#simple-factory) | [Builder](#builder) |
+| Create compatible product families | [Abstract Factory](#abstract-factory) | [Factory Method](#factory-method) |
+| Create independent copies of a template | [Prototype](#prototype) | [Flyweight](#flyweight) |
+| Reuse expensive transient objects | [Object Pool](#object-pool) | [Simple Factory](#simple-factory) |
+| Integrate an incompatible interface | [Adapter](#adapter) | [Bridge](#bridge) |
+| Expose a simpler subsystem API | [Facade](#facade) | [Mediator](#mediator) |
+| Wrap an operation with additional behavior | [Decorator](#decorator) | [Modifier Pipeline](#modifier-pipeline) |
+| Control access to an implementation | [Proxy](#proxy) | [Adapter](#adapter) |
+| Share authored item data | [Flyweight](#flyweight) | [Prototype](#prototype) |
+| Advance simulation predictably | [Game Loop](#game-loop) | [Phased Updates](#phased-updates) |
+| Evaluate agents from the same old state | [Double Buffer](#double-buffer) | [Phased Updates](#phased-updates) |
+| Smooth visual motion | [Interpolation](#interpolation) | [Double Buffer](#double-buffer) |
+| Find nearby entities efficiently | [Spatial Partition](#spatial-partition) | [Data Locality](#data-locality) |
+| Avoid repeated stat calculation | [Dirty Flag](#dirty-flag) | [Modifier Pipeline](#modifier-pipeline) |
+| Reduce expensive periodic AI spikes | [Time Slicing / Scheduling](#time-slicing--scheduling) | [Simulation LOD](#simulation-lod) |
+| Process large homogeneous populations | [Data Locality](#data-locality) | [Entity Component System (ECS)](#entity-component-system-ecs) |
+| Separate simulation from visual nodes | [Hybrid Architecture](#hybrid-architecture) | [Double Buffer](#double-buffer) |
+| Represent temporary buffs | [Gameplay Effects](#gameplay-effects) | [Modifier Pipeline](#modifier-pipeline) |
+
+## A.2 - Composition and communication
+
+### Component
+
+**Intent:** Compose independently varying capabilities.
+
+**Godot approach:** Child Nodes for physics and lifecycle; RefCounted models for isolated rules; root coordinates.
+
+**Use when:** Player and crate share health but have different death responses.
+
+**Prefer simpler alternatives when:** A tiny projectile whose behavior is already cohesive.
+
+**Related:** Composite, Mediator, Strategy. **Read:** [2.2](/godot-architecture-guide/foundations/part-02/#22--scene-composition-object-composition-and-the-component-pattern), [2.5](/godot-architecture-guide/foundations/part-02/#25--worked-example-composing-a-character), [2.6](/godot-architecture-guide/foundations/part-02/#26--the-entity-root-as-a-coordinator).
+
+### Dependency Injection
+
+**Intent:** Supply dependencies rather than discovering or constructing them internally.
+
+**Godot approach:** Typed exports, constructor parameters for RefCounted, configure before add_child, or method arguments.
+
+**Use when:** Reusable regeneration needs a health model; tests substitute dependencies.
+
+**Prefer simpler alternatives when:** Injecting every fixed internal child reference adds ceremony.
+
+**Related:** Composition Root, Service Locator. **Read:** [2.7](/godot-architecture-guide/foundations/part-02/#27--dependency-injection-in-godot), [3.6](/godot-architecture-guide/foundations/part-03/#36--dependency-injection-in-practice).
+
+### Observer
+
+**Intent:** Notify interested receivers of an occurrence without naming them in the publisher.
+
+**Godot approach:** Godot signals; query initial state when binding and disconnect when changing sources.
+
+**Use when:** HUD updates after health changes; audio reacts to a committed hit.
+
+**Prefer simpler alternatives when:** A required operation needs a result or strict execution order; use a direct call.
+
+**Related:** Event Bus, Event Queue, Mediator. **Read:** [3.4](/godot-architecture-guide/foundations/part-03/#34--signals-and-the-observer-pattern), [3.14](/godot-architecture-guide/foundations/part-03/#314--signal-lifetimes-and-connection-management), [3.15](/godot-architecture-guide/foundations/part-03/#315--reentrancy-execution-order-and-temporal-coupling).
+
+### Mediator
+
+**Intent:** Coordinate interactions among collaborating objects.
+
+**Godot approach:** Entity root or focused gameplay coordinator explicitly calls peers and publishes outcomes.
+
+**Use when:** Death stops movement, combat and animation in a defined sequence.
+
+**Prefer simpler alternatives when:** Relaying every intrinsic component dependency through a root.
+
+**Related:** Facade, Component, Observer. **Read:** [2.6](/godot-architecture-guide/foundations/part-02/#26--the-entity-root-as-a-coordinator), [3.8](/godot-architecture-guide/foundations/part-03/#38--the-mediator-pattern).
+
+### Service Locator
+
+**Intent:** Resolve a service from a registry at runtime.
+
+**Godot approach:** Scoped registry with explicit registration, lookup and missing-service policy.
+
+**Use when:** A plugin or runtime-selected service is genuinely dynamic.
+
+**Prefer simpler alternatives when:** A required fixed dependency can be injected; hidden lookup makes tests harder.
+
+**Related:** Dependency Injection, Singleton. **Read:** [3.11](/godot-architecture-guide/foundations/part-03/#311--the-service-locator-pattern).
+
+### Event Bus / Event Aggregator
+
+**Intent:** Distribute domain notifications across otherwise unrelated systems.
+
+**Godot approach:** Typed signal hub scoped to a session or feature; publish facts after commit.
+
+**Use when:** Optional statistics and achievements observe a defeated enemy.
+
+**Prefer simpler alternatives when:** Using global signals for commands or mandatory quest updates with ordering constraints.
+
+**Related:** Observer, Event Queue, Mediator. **Read:** [3.12](/godot-architecture-guide/foundations/part-03/#312--event-buses-and-event-aggregators), [3.18](/godot-architecture-guide/foundations/part-03/#318--case-study-combat-inventory-quests-and-ui).
+
+### Event Queue
+
+**Intent:** Decouple production of work from its processing time.
+
+**Godot approach:** Queue explicit records; drain at a defined phase with a work limit and ordering policy.
+
+**Use when:** Turn resolution, chained effects, deferred simulation changes.
+
+**Prefer simpler alternatives when:** A single immediate method is sufficient; deferred engine calls alone do not define a gameplay schedule.
+
+**Related:** Command, Double Buffer, Observer. **Read:** [3.13](/godot-architecture-guide/foundations/part-03/#313--event-queues-and-deferred-communication), [7.18](/godot-architecture-guide/design-patterns/part-07/#718--requirements-effects-and-resolution-queues).
+
+### Composition Root
+
+**Intent:** Assemble the object graph at an intentional lifetime boundary.
+
+**Godot approach:** Main, GameSession or level constructs and wires models, services and scenes.
+
+**Use when:** Start new sessions with fresh state and supplied dependencies.
+
+**Prefer simpler alternatives when:** A universal container that resolves every small dependency globally.
+
+**Related:** Dependency Injection, Facade. **Read:** [2.7](/godot-architecture-guide/foundations/part-02/#27--dependency-injection-in-godot), [9.7](/godot-architecture-guide/building-games/part-09/#97--composition-roots-and-startup).
+
+## A.3 - Behavioral patterns
+
+### State / FSM
+
+**Intent:** Represent mutually exclusive modes and legal transitions.
+
+**Godot approach:** Start with enum and match; extract Node or RefCounted state objects when behavior grows.
+
+**Use when:** Attack windup, active, recovery; grounded versus airborne.
+
+**Prefer simpler alternatives when:** Independent flags or interchangeable algorithms are not necessarily exclusive modes.
+
+**Related:** Strategy, Command, Hierarchical FSM. **Read:** [5.3](/godot-architecture-guide/design-patterns/part-05/#53--finite-state-machines-modeling-legal-behavior), [5.4](/godot-architecture-guide/design-patterns/part-05/#54--implementing-an-enum-based-state-machine), [5.5](/godot-architecture-guide/design-patterns/part-05/#55--the-state-pattern-encapsulating-mode-specific-behavior).
+
+### Hierarchical / Concurrent FSM
+
+**Intent:** Share transition rules or separate independent state domains.
+
+**Godot approach:** Parent-state delegation or separately coordinated machines with explicit conflict rules.
+
+**Use when:** Grounded movement substates; locomotion and equipment modes.
+
+**Prefer simpler alternatives when:** Small enum is adequate; combining independent machines creates unmanaged conflicts.
+
+**Related:** State, Mediator. **Read:** [5.7](/godot-architecture-guide/design-patterns/part-05/#57--hierarchical-and-concurrent-state-machines), [5.8](/godot-architecture-guide/design-patterns/part-05/#58--transition-safety-timing-and-interruption).
+
+### Strategy
+
+**Intent:** Choose an interchangeable algorithm behind a stable contract.
+
+**Godot approach:** Typed Resource or RefCounted policy; pass runtime context explicitly.
+
+**Use when:** AI targeting, attack rules, damage calculation variants.
+
+**Prefer simpler alternatives when:** A short stable conditional is clearer than a class per case.
+
+**Related:** State, Bridge, Template Method. **Read:** [5.9](/godot-architecture-guide/design-patterns/part-05/#59--strategy-interchangeable-behavioral-policies).
+
+### Command
+
+**Intent:** Represent a requested operation independently of its initiator.
+
+**Godot approach:** RefCounted command or serializable intent record; validate at execution.
+
+**Use when:** Queued tactical orders, replay, undoable card actions.
+
+**Prefer simpler alternatives when:** An immediate known receiver needs only a direct method; do not persist Callables.
+
+**Related:** Event Queue, Strategy. **Read:** [5.10](/godot-architecture-guide/design-patterns/part-05/#510--command-representing-an-action-as-an-object), [5.11](/godot-architecture-guide/design-patterns/part-05/#511--undo-redo-and-command-history).
+
+### Chain of Responsibility
+
+**Intent:** Pass a request through ordered handlers until one handles it.
+
+**Godot approach:** Ordered handler objects returning handled/not handled or a result.
+
+**Use when:** Context-sensitive input or first eligible interaction handler.
+
+**Prefer simpler alternatives when:** Every handler must transform a value; use a pipeline instead.
+
+**Related:** Strategy, Modifier Pipeline. **Read:** [5.12](/godot-architecture-guide/design-patterns/part-05/#512--chain-of-responsibility-ordered-handling).
+
+### Template Method
+
+**Intent:** Keep workflow order fixed while allowing selected steps to vary.
+
+**Godot approach:** Base script defines algorithm and calls overridable hooks.
+
+**Use when:** Several attack types share validation, execution and completion steps.
+
+**Prefer simpler alternatives when:** Independent policies should be composed, or hooks become an uncontrolled extension surface.
+
+**Related:** Strategy, Factory Method. **Read:** [5.13](/godot-architecture-guide/design-patterns/part-05/#513--template-method-a-fixed-workflow-with-variable-steps).
+
+### Requirements and Effects
+
+**Intent:** Compose authored eligibility rules and gameplay consequences.
+
+**Godot approach:** Resource definitions evaluate explicit context; executor validates and commits through state owners.
+
+**Use when:** Dialogue options, doors, quests and card play restrictions.
+
+**Prefer simpler alternatives when:** A single fixed rule needs no generic interpreter; effect chains need failure semantics.
+
+**Related:** Composite, Strategy, Command. **Read:** [5.14](/godot-architecture-guide/design-patterns/part-05/#514--requirements-effects-and-composable-behavioral-rules), [7.18](/godot-architecture-guide/design-patterns/part-07/#718--requirements-effects-and-resolution-queues), [8.13](/godot-architecture-guide/building-games/part-08/#813--data-driven-requirements-and-effects).
+
+### Behavior Tree
+
+**Intent:** Compose conditional activities with explicit success, failure and running outcomes.
+
+**Godot approach:** Tree of task objects, sequence and selector nodes, per-agent runtime state; define reset and interruption.
+
+**Use when:** NPC patrol, investigate and return behaviors.
+
+**Prefer simpler alternatives when:** Two simple decisions or a pure ranking of competing needs.
+
+**Related:** State, Composite, Utility AI. **Read:** [5.15](/godot-architecture-guide/design-patterns/part-05/#515--behavior-trees-composing-conditional-activities), [5.16](/godot-architecture-guide/design-patterns/part-05/#516--implementing-a-minimal-behavior-tree-in-gdscript).
+
+### Utility AI
+
+**Intent:** Select the most desirable eligible action using contextual scores.
+
+**Godot approach:** Score candidates against a context snapshot; tie-breaking, commitment and interruption rules.
+
+**Use when:** NPC chooses rest, food or safety based on changing needs.
+
+**Prefer simpler alternatives when:** Unexplained scores for hard rules; legality must be checked separately.
+
+**Related:** Strategy, State, Behavior Tree. **Read:** [5.17](/godot-architecture-guide/design-patterns/part-05/#517--utility-ai-scoring-competing-choices), [5.18](/godot-architecture-guide/design-patterns/part-05/#518--implementing-a-utility-selector), [5.19](/godot-architecture-guide/design-patterns/part-05/#519--combining-decision-architectures-with-action-execution).
+
+## A.4 - Creational patterns
+
+### Simple Factory
+
+**Intent:** Centralize construction and configuration.
+
+**Godot approach:** Function or class instantiates PackedScene or model and supplies required values.
+
+**Use when:** Spawn enemies with valid definitions and targets.
+
+**Prefer simpler alternatives when:** A single straightforward new or instantiate call needs no wrapper.
+
+**Related:** Factory Method, Builder. **Read:** [6.3](/godot-architecture-guide/design-patterns/part-06/#63--simple-factory-centralizing-construction).
+
+### Factory Method
+
+**Intent:** Let a specialized creator vary the product it constructs.
+
+**Godot approach:** Base creator workflow calls overridable creation method.
+
+**Use when:** Different encounter creators produce different opponents with shared setup.
+
+**Prefer simpler alternatives when:** A supplied PackedScene or simple factory already solves variation.
+
+**Related:** Template Method, Abstract Factory. **Read:** [6.4](/godot-architecture-guide/design-patterns/part-06/#64--factory-method-varying-creation-through-a-contract).
+
+### Abstract Factory
+
+**Intent:** Create a compatible family of related products.
+
+**Godot approach:** Factory contract returns related scenes, policies or assets for a selected family.
+
+**Use when:** Encounter theme selects compatible actors and presentation.
+
+**Prefer simpler alternatives when:** Products vary independently and do not need family-level consistency.
+
+**Related:** Factory Method, Bridge. **Read:** [6.5](/godot-architecture-guide/design-patterns/part-06/#65--abstract-factory-creating-compatible-families).
+
+### Builder
+
+**Intent:** Accumulate complex configuration and validate before construction.
+
+**Godot approach:** RefCounted builder or configured Resource; build returns valid product or error.
+
+**Use when:** Runtime encounter assembled from optional inputs and constraints.
+
+**Prefer simpler alternatives when:** A constructor or authored scene already expresses all required configuration.
+
+**Related:** Simple Factory, Prototype. **Read:** [6.6](/godot-architecture-guide/design-patterns/part-06/#66--builder-assembling-and-validating-complex-objects).
+
+### Prototype
+
+**Intent:** Create new instances from a reusable template.
+
+**Godot approach:** PackedScene.instantiate or explicit copy policy for runtime models and Resources.
+
+**Use when:** Spawn configured enemy variants or clone independent game pieces.
+
+**Prefer simpler alternatives when:** Assuming duplicate isolates every nested resource or preserves correct identity.
+
+**Related:** Flyweight, Factory. **Read:** [4.7](/godot-architecture-guide/foundations/part-04/#47--prototype-and-template-based-construction), [6.7](/godot-architecture-guide/design-patterns/part-06/#67--prototype-and-template-based-construction).
+
+### Singleton / Autoload
+
+**Intent:** Provide one intended application service instance and convenient access.
+
+**Godot approach:** Application-owned service or Autoload; Godot Autoload does not enforce strict uniqueness.
+
+**Use when:** Settings or platform integration with application lifetime.
+
+**Prefer simpler alternatives when:** Session or level state should be destroyed and reconstructed independently.
+
+**Related:** Service Locator, Composition Root. **Read:** [3.10](/godot-architecture-guide/foundations/part-03/#310--autoloads-and-global-accessibility), [6.8](/godot-architecture-guide/design-patterns/part-06/#68--singleton-and-autoload-managing-application-wide-access), [9.8](/godot-architecture-guide/building-games/part-09/#98--application-services-and-autoload-policy).
+
+### Object Pool
+
+**Intent:** Reuse instances when repeated creation and destruction is costly.
+
+**Godot approach:** Pool owns inactive and active nodes; explicit acquire, release and reset.
+
+**Use when:** Measured projectile or effect allocation spikes.
+
+**Prefer simpler alternatives when:** Unmeasured optimization; resetting collision, callbacks and state costs complexity.
+
+**Related:** Factory, Prototype. **Read:** [6.9](/godot-architecture-guide/design-patterns/part-06/#69--object-pool-reusing-expensive-instances).
+
+## A.5 - Structural patterns
+
+### Adapter
+
+**Intent:** Translate an incompatible interface into an expected contract.
+
+**Godot approach:** Wrapper delegates while mapping arguments, results or units.
+
+**Use when:** Integrate a legacy inventory or external save provider.
+
+**Prefer simpler alternatives when:** Both interfaces already match; avoid unnecessary wrapper layers.
+
+**Related:** Facade, Proxy, Bridge. **Read:** [6.10](/godot-architecture-guide/design-patterns/part-06/#610--adapter-translating-incompatible-contracts).
+
+### Bridge
+
+**Intent:** Separate two independently varying dimensions of an abstraction.
+
+**Godot approach:** High-level abstraction delegates implementation to an injected contract.
+
+**Use when:** Separate presentation abstraction from platform-specific implementations.
+
+**Prefer simpler alternatives when:** Only one dimension varies; Strategy or a direct dependency may suffice.
+
+**Related:** Strategy, Adapter. **Read:** [6.11](/godot-architecture-guide/design-patterns/part-06/#611--bridge-independent-variation-of-abstraction-and-implementation).
+
+### Facade
+
+**Intent:** Expose a focused interface over a subsystem.
+
+**Godot approach:** Scene root or feature API exposes meaningful operations and outcomes.
+
+**Use when:** Card encounter exposes play_card rather than internal energy and hand mutations.
+
+**Prefer simpler alternatives when:** Forwarding every internal method without simplification or policy.
+
+**Related:** Mediator, Adapter. **Read:** [2.1](/godot-architecture-guide/foundations/part-02/#21--understanding-scenes-as-architectural-boundaries), [6.12](/godot-architecture-guide/design-patterns/part-06/#612--facade-exposing-a-subsystem-boundary).
+
+### Decorator
+
+**Intent:** Extend behavior through wrapping while preserving the contract.
+
+**Godot approach:** Compose objects implementing the same policy; each delegates to its wrapped policy.
+
+**Use when:** Damage calculation with additional modifiers or instrumentation.
+
+**Prefer simpler alternatives when:** Ordering is better represented by a simple explicit modifier list.
+
+**Related:** Strategy, Proxy, Modifier Pipeline. **Read:** [6.13](/godot-architecture-guide/design-patterns/part-06/#613--decorator-combining-optional-behavior).
+
+### Composite
+
+**Intent:** Treat individual objects and recursive collections through a common contract.
+
+**Godot approach:** Requirement leaves plus all/any groups implemented as Resources.
+
+**Use when:** Nested quest or dialogue conditions.
+
+**Prefer simpler alternatives when:** Flat list is sufficient; scene hierarchy alone is not automatically the pattern.
+
+**Related:** Component, Behavior Tree. **Read:** [6.14](/godot-architecture-guide/design-patterns/part-06/#614--composite-operating-uniformly-on-trees-of-objects).
+
+### Proxy
+
+**Intent:** Control access to another object through a compatible interface.
+
+**Godot approach:** Wrapper enforces permission, lazy creation or access policy before delegation.
+
+**Use when:** Guarded service access or expensive lazy-loaded implementation.
+
+**Prefer simpler alternatives when:** No distinct access policy; wrapper only forwards calls.
+
+**Related:** Decorator, Adapter. **Read:** [6.15](/godot-architecture-guide/design-patterns/part-06/#615--proxy-controlling-access-to-another-object).
+
+### Flyweight
+
+**Intent:** Share intrinsic information while maintaining independent instance data.
+
+**Godot approach:** Shared read-only Resource definitions with separate runtime models.
+
+**Use when:** Many cards share art and rules but have distinct IDs and upgrades.
+
+**Prefer simpler alternatives when:** Mutable shared definitions create unintended cross-instance changes.
+
+**Related:** Prototype, Component. **Read:** [4.6](/godot-architecture-guide/foundations/part-04/#46--flyweight), [6.16](/godot-architecture-guide/design-patterns/part-06/#616--flyweight-and-structural-sharing-revisited).
+
+## A.6 - Simulation and gameplay patterns
+
+### Game Loop
+
+**Intent:** Advance simulation and presentation at appropriate cadences.
+
+**Godot approach:** Use Godot _process and _physics_process; independent fixed-step model only if needed.
+
+**Use when:** Real-time movement and scheduled simulation.
+
+**Prefer simpler alternatives when:** Reimplementing the engine loop; fixed ticks alone do not guarantee determinism.
+
+**Related:** Update Method, Interpolation. **Read:** [7.2](/godot-architecture-guide/design-patterns/part-07/#72--game-loop-separating-simulation-from-presentation), [7.3](/godot-architecture-guide/design-patterns/part-07/#73--independent-simulation-clocks-and-time-domains).
+
+### Update Method
+
+**Intent:** Advance independent objects through repeated updates.
+
+**Godot approach:** Node callbacks or explicit model update methods driven by a coordinator.
+
+**Use when:** Projectiles, sensors and autonomous actors.
+
+**Prefer simpler alternatives when:** Operations require simultaneous observation or strict order; use phases.
+
+**Related:** Game Loop, Double Buffer. **Read:** [2.11](/godot-architecture-guide/foundations/part-02/#211--coordinating-processing-and-execution-order), [7.4](/godot-architecture-guide/design-patterns/part-07/#74--update-method-evolving-independent-objects).
+
+### Phased Updates
+
+**Intent:** Define read, evaluate, commit and structural-change boundaries.
+
+**Godot approach:** Coordinator collects pending changes and applies them at designated phases.
+
+**Use when:** Spawning or removing actors during simulation iteration.
+
+**Prefer simpler alternatives when:** Independent simple callbacks need no custom scheduler.
+
+**Related:** Double Buffer, Event Queue. **Read:** [7.5](/godot-architecture-guide/design-patterns/part-07/#75--phased-updates-and-structural-changes).
+
+### Double Buffer
+
+**Intent:** Expose a coherent previous state while constructing next state.
+
+**Godot approach:** Separate current and next arrays; commit only after all evaluations.
+
+**Use when:** Cellular automata or neighborhood agents reacting to the same snapshot.
+
+**Prefer simpler alternatives when:** Sequential turn order is intentional; extra buffers cost memory.
+
+**Related:** Phased Updates, Interpolation. **Read:** [7.6](/godot-architecture-guide/design-patterns/part-07/#76--double-buffer-coherent-views-of-changing-state).
+
+### Interpolation
+
+**Intent:** Smooth presentation between committed simulation states.
+
+**Godot approach:** Retain previous and current snapshots or use appropriate engine interpolation.
+
+**Use when:** Fixed-step movement rendered at variable frame cadence.
+
+**Prefer simpler alternatives when:** Do not feed interpolated visual positions back into authoritative simulation.
+
+**Related:** Double Buffer, Game Loop. **Read:** [7.7](/godot-architecture-guide/design-patterns/part-07/#77--interpolation-and-presentation-snapshots).
+
+### Spatial Partition
+
+**Intent:** Reduce candidate searches by organizing objects spatially.
+
+**Godot approach:** Use engine physics queries first where appropriate; custom uniform grid for model agents.
+
+**Use when:** Many repeated nearby-agent queries.
+
+**Prefer simpler alternatives when:** Small populations or infrequent queries; index maintenance may cost more.
+
+**Related:** Data Locality, ECS. **Read:** [7.8](/godot-architecture-guide/design-patterns/part-07/#78--spatial-partition-narrowing-the-search-space), [7.9](/godot-architecture-guide/design-patterns/part-07/#79--implementing-a-uniform-spatial-grid), [7.10](/godot-architecture-guide/design-patterns/part-07/#710--godot-native-spatial-queries).
+
+### Dirty Flag
+
+**Intent:** Avoid recalculating derived data until dependencies change.
+
+**Godot approach:** Mark cache dirty at every authoritative mutation; recompute lazily.
+
+**Use when:** Equipment-derived stats queried many times between changes.
+
+**Prefer simpler alternatives when:** Cheap calculations or unclear invalidation rules.
+
+**Related:** Flyweight, Modifier Pipeline. **Read:** [4.10](/godot-architecture-guide/foundations/part-04/#410--derived-data-and-the-dirty-flag-pattern), [7.11](/godot-architecture-guide/design-patterns/part-07/#711--dirty-flag-recomputing-derived-information-on-demand).
+
+### Time Slicing / Scheduling
+
+**Intent:** Distribute expensive work over multiple updates.
+
+**Godot approach:** Stagger tasks, bound work per step, track backlog and elapsed time.
+
+**Use when:** NPC planning causes periodic frame spikes.
+
+**Prefer simpler alternatives when:** Immediate safety-critical gameplay responses cannot tolerate delay.
+
+**Related:** Simulation LOD, Event Queue. **Read:** [7.12](/godot-architecture-guide/design-patterns/part-07/#712--scheduling-time-slicing-and-simulation-level-of-detail).
+
+### Simulation LOD
+
+**Intent:** Vary simulation fidelity based on relevance.
+
+**Godot approach:** Different update cadences or aggregate models with explicit transition rules.
+
+**Use when:** Distant NPCs do not need detailed movement every frame.
+
+**Prefer simpler alternatives when:** Lower fidelity changes required outcomes or causes visible discontinuities.
+
+**Related:** Time Slicing, Hybrid Architecture. **Read:** [7.12](/godot-architecture-guide/design-patterns/part-07/#712--scheduling-time-slicing-and-simulation-level-of-detail).
+
+### Data Locality
+
+**Intent:** Improve processing efficiency by arranging related data for batch access.
+
+**Godot approach:** Packed arrays and focused loops; measure actual workload.
+
+**Use when:** Large homogeneous agent populations with a measured hot loop.
+
+**Prefer simpler alternatives when:** Small gameplay models; extra storage complexity is unjustified.
+
+**Related:** ECS, Spatial Partition. **Read:** [7.13](/godot-architecture-guide/design-patterns/part-07/#713--data-oriented-design-and-locality).
+
+### Entity Component System (ECS)
+
+**Intent:** Process entities by their associated component data.
+
+**Godot approach:** Logical IDs, component stores and systems that query matching entities.
+
+**Use when:** Large homogeneous simulations that benefit from batch processing.
+
+**Prefer simpler alternatives when:** Ordinary scene composition already meets requirements; ECS adds lifecycle and tooling costs.
+
+**Related:** Data Locality, Hybrid Architecture. **Read:** [7.14](/godot-architecture-guide/design-patterns/part-07/#714--entity-component-system-ecs).
+
+### Hybrid Architecture
+
+**Intent:** Separate specialized simulation models from scene-based presentation.
+
+**Godot approach:** RefCounted simulation model plus Node views synchronized from committed snapshots.
+
+**Use when:** Many agents represented without individual physics nodes.
+
+**Prefer simpler alternatives when:** Simple game where separate model and view would duplicate effort.
+
+**Related:** ECS, Double Buffer. **Read:** [7.15](/godot-architecture-guide/design-patterns/part-07/#715--hybrid-architecture-simulation-models-and-godot-views), [7.22](/godot-architecture-guide/design-patterns/part-07/#722--integrated-case-study-a-neighborhood-simulation-laboratory).
+
+### Gameplay Effects
+
+**Intent:** Represent authored effects separately from active runtime instances.
+
+**Godot approach:** Resource definitions, active instances with duration and source, owner-controlled application.
+
+**Use when:** Poison, regeneration, temporary buffs.
+
+**Prefer simpler alternatives when:** One direct fixed operation is enough; avoid universal effect frameworks early.
+
+**Related:** Requirements and Effects, Modifier Pipeline. **Read:** [7.16](/godot-architecture-guide/design-patterns/part-07/#716--gameplay-effects-definitions-instances-and-execution), [8.11](/godot-architecture-guide/building-games/part-08/#811--status-effects-and-modifier-ownership).
+
+### Modifier Pipeline
+
+**Intent:** Apply multiple stat transformations in an explicit rule order.
+
+**Godot approach:** Collect flat, multiplicative, override and constraint operations in defined phases.
+
+**Use when:** Equipment, buffs and resistances modify the same stat.
+
+**Prefer simpler alternatives when:** One simple adjustment; avoid relying on arbitrary observer order.
+
+**Related:** Decorator, Dirty Flag. **Read:** [7.17](/godot-architecture-guide/design-patterns/part-07/#717--modifier-pipelines-and-evaluation-order), [8.8](/godot-architecture-guide/building-games/part-08/#88--equipment-derived-statistics-and-item-identity).
+
+## A.7 - Patterns that are easily confused
+
+| Alternatives | Distinguishing question |
+| --- | --- |
+| State vs Strategy | Is behavior determined by a current mode and its transitions, or by an independently selected algorithm? |
+| Command vs notification | Is this a request that may fail, or a fact that has already occurred? |
+| Observer vs Event Queue | Who receives the notification versus when is the work processed? These are independent concerns. |
+| Mediator vs Facade | Is the object coordinating peers or presenting a subsystem interface? It can do both. |
+| Component vs Composite | Is the goal assembling distinct capabilities or operating uniformly on leaves and containers? |
+| Component vs ECS | Does behavior live with composed objects or in systems processing component data? |
+| Adapter vs Decorator vs Proxy | Is the contract translated, behavior extended, or access controlled? |
+| Factory vs Builder vs Prototype | Is creation centralized, assembled incrementally, or based on an existing template? |
+| Flyweight vs Prototype | Is information intentionally shared or is a new independent instance required? |
+| Chain of Responsibility vs Modifier Pipeline | Should the first eligible handler handle the request, or should a defined series of transformations contribute to the result? |
+| Dirty Flag vs Double Buffer | Is the concern stale derived data or coherent observation of simultaneous changes? |
+| Utility AI vs Behavior Tree | Are choices ranked by desirability or structured as conditional tasks? Both can feed the same action executor. |
+
+## A.8 - Combining patterns in a feature
+
+### Data-driven door interaction
+
+```text
+Input → Interaction detector → Interaction coordinator
+                                  ├─ Requirements (Composite / Strategy)
+                                  ├─ Command → authoritative inventory and door state
+                                  └─ Observer → UI and audio
+```
+
+Start with a direct unlock method and explicit inventory dependency. Extract Resource requirements when several doors have different prerequisites. Use a coordinator to commit key consumption and unlocking together; do not make a UI observer responsible for consuming the key. Notify observers only after successful mutation. See [8.12](/godot-architecture-guide/building-games/part-08/#812--interaction-systems-detection-is-not-execution), [8.13](/godot-architecture-guide/building-games/part-08/#813--data-driven-requirements-and-effects), and [8.21](/godot-architecture-guide/building-games/part-08/#821--integrating-systems-and-defining-transaction-boundaries).
+
+### NPC action selection
+
+```text
+Context snapshot → Utility selector → Intent → State machine
+                                                 └─ State owners → Notifications
+```
+
+Start with explicit rules for a handful of actions. A utility selector becomes valuable when priorities compete; the action executor remains responsible for legality and interruption. Shared personality definitions do not hold per-agent running state. See [5.19](/godot-architecture-guide/design-patterns/part-05/#519--combining-decision-architectures-with-action-execution) and [5.20](/godot-architecture-guide/design-patterns/part-05/#520--integrated-case-study-autonomous-npc-laboratory).
+
+### Performance-sensitive agent simulation
+
+```text
+Physics tick → Spatial index → Evaluate current positions
+                             → Write next positions → Commit → Views
+```
+
+First verify brute-force behavior, then compare an indexed implementation against it. Double buffering establishes consistent reads, spatial partitioning reduces candidate searches, and a separate view allows rendering changes without changing rules. ECS is an additional option only if measured workloads justify it. See [7.22](/godot-architecture-guide/design-patterns/part-07/#722--integrated-case-study-a-neighborhood-simulation-laboratory) and [10.17](/godot-architecture-guide/building-games/part-10/#1017--profiling-godot-projects).
+
+## A.9 - Before introducing a pattern
+
+- Identify the actual requirement or observed failure, not just a pattern name.
+- Identify authoritative state, lifetime and required dependencies.
+- Check whether a direct call, conditional or Godot-native facility already solves the problem.
+- Explain what the additional abstraction enables and what it costs.
+- Establish a test or observation that would demonstrate improvement.
+- Reconsider the abstraction if it adds more coordination than it removes.
+
+## A.10 - References and scope
+
+This catalog is a synthesized index to the handbook, not an exhaustive catalog of every software pattern. The classifications are practical groupings: ECS, time slicing, composition roots and gameplay effects are architectural techniques rather than Gang of Four patterns.
+
+- [Godot official best practices](https://docs.godotengine.org/en/stable/tutorials/best_practices/index.html) - engine-specific organization guidance.
+- [Godot scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html) - scene boundaries and dependency management.
+- [Godot Autoloads versus regular nodes](https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html) - global access trade-offs.
+- [Game Programming Patterns](https://gameprogrammingpatterns.com/) - Robert Nystrom's game-specific pattern vocabulary (further reading).
+- Gamma, Helm, Johnson and Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (1994) - conventional object-oriented pattern catalog.
+- [Martin Fowler: Dependency Injection](https://martinfowler.com/articles/injection.html) - dependency acquisition and service location (further reading).
+
+For detailed references and implementation assumptions, consult the linked main chapter sections. The examples in this appendix are conceptual and are not independently runtime-tested.

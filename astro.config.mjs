@@ -37,6 +37,12 @@ export default defineConfig({
 					],
 				},
 				{
+					label: 'Appendices',
+					items: [
+						{ slug: 'appendices/appendix-a' },
+					],
+				},
+				{
 					label: 'Starlight Guides',
 					items: [
 						// Each item here is one entry in the navigation menu.
