@@ -1,0 +1,1031 @@
+---
+title: "Part 10 - Scaling, Testing and Evolving Architecture"
+description: "Maintain and evolve Godot 4 games through automated tests, reproducible debugging, profiling, incremental refactoring, and evidence-based architectural decisions."
+sidebar:
+  order: 10
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+**Volume III - Building Complete Games · Review draft · Godot 4 / GDScript**
+
+The preceding nine chapters describe ways to organize games and implement gameplay. This final main chapter addresses how to keep those designs useful when requirements change, content multiplies, bugs appear, and performance limits become visible.
+
+A scalable architecture is not an architecture that never changes. It is one that can change safely and economically. Testing, observation, profiling and refactoring are therefore architectural tools, not merely activities performed after implementation.
+
+:::note[Example conventions]
+Each named class belongs in a separate script. Examples are independent unless explicitly grouped into the laboratory in Section 10.23. Examples target Godot 4 and use GDScript; verify APIs against your installed minor version. They have not been executed in Godot. Recommended workflows and numerical budgets are illustrative engineering guidance, not engine requirements.
+:::
+
+## 10.1 - What does it mean for a game to scale?
+
+Scaling is not a single dimension. An architecture suitable for a small number of complex NPCs may be unsuitable for thousands of simple agents. A game with only ten entities may still have complicated content authoring or persistence requirements.
+
+| Dimension | Example pressure | Evidence of a problem |
+|---|---|---|
+| Feature complexity | Adding abilities and status effects | New features break existing rules |
+| Content volume | Hundreds of cards or dialogue choices | Every new asset requires script changes |
+| Simulation size | Increasing enemy populations | Physics or script frame time grows |
+| Persistence | Supporting older saves | Updates invalidate campaigns |
+| Development team | Parallel work on systems | Frequent merge conflicts or unclear contracts |
+| Platform diversity | Desktop and mobile | Memory or frame-time budgets differ |
+| Maintenance | Returning after several months | Behavior cannot be reconstructed from code and tests |
+
+An architecture can improve one dimension while harming another. A data-driven effect system may make content creation easier but make debugging more difficult. A custom ECS may increase simulation throughput but reduce compatibility with familiar editor workflows.
+
+The goal is to improve the dimension that is actually limiting development or the player experience.
+
+### Architectural feedback loop
+
+```text
+Requirement or observed failure
+            |
+            v
+     Establish baseline
+            |
+            v
+   Identify limiting boundary
+            |
+            v
+      Change one thing
+            |
+            v
+ Test correctness and measure cost
+            |
+            v
+ Keep, revise, or revert the change
+```
+
+This feedback loop is the unifying process of the chapter. It prevents both uncontrolled growth and speculative redesign.
+
+## 10.2 - Establishing measurable quality goals
+
+Terms such as maintainable, fast and modular are useful only when they can influence a decision. Translate them into observable outcomes.
+
+Suppose an adventure game is expected to contain 200 authored dialogue graphs, 50 simultaneously loaded actors and campaign saves that survive minor updates. A useful set of quality goals would be:
+
+| Goal | Verification |
+|---|---|
+| Dialogue additions do not require engine code | Add a conversation using only authored assets |
+| NPC processing fits a target frame budget | Profile a representative crowded scene |
+| Save format can evolve | Load fixtures from the previous schema |
+| Session teardown is reliable | Repeat new game and return to title twenty times |
+| Invalid content is detected early | Run a catalog validator in CI |
+
+Do not turn every quality goal into a universal numerical gate. A fixed maximum script length, for example, says little about cohesion. A large but coherent data table may be harmless; a short script that mutates five unrelated state owners may be dangerous.
+
+Distinguish player-facing requirements from internal indicators. FPS is an outcome; draw calls are a diagnostic indicator. A stable save is an outcome; the number of repository classes is not.
+
+## 10.3 - Designing testable gameplay boundaries
+
+A testable system allows a developer to supply known inputs, execute behavior and inspect results without reproducing the entire game manually.
+
+Consider a door that consumes a key. If the rule lives inside a button callback, testing requires a UI, an input event and a loaded level. If the rule lives in a session model, a test can construct that model and call the operation directly.
+
+```gdscript title="key_door_model.gd"
+class_name KeyDoorModel
+extends RefCounted
+
+signal changed
+
+var _keys: int = 0
+var _unlocked: bool = false
+
+func collect_key() -> void:
+    _keys += 1
+    changed.emit()
+
+func unlock() -> bool:
+    if _unlocked or _keys == 0:
+        return false
+    _keys -= 1
+    _unlocked = true
+    changed.emit()
+    return true
+
+func key_count() -> int:
+    return _keys
+
+func is_unlocked() -> bool:
+    return _unlocked
+```
+
+This model still uses Godot signals. Testability does not demand eliminating every engine type. The important distinction is that its rules do not depend on a loaded world, hardware input, wall-clock time or global session state.
+
+A door scene can present the unlocked state and forward interaction requests. A session can retain the model across world changes. Tests can create fresh instances for independent scenarios.
+
+### Testability heuristics
+
+- Make dependencies explicit and supply them at the appropriate boundary.
+- Place authoritative mutations behind methods that express gameplay operations.
+- Separate decisions from input collection and visual reactions.
+- Avoid reading global time or randomness deep inside rules that need reproducibility.
+- Return outcomes when callers need to distinguish success from failure.
+- Provide observable state through queries rather than exposing mutable internals solely for tests.
+
+:::tip
+If the only way to test whether a card can be played is to launch the full game and click the card, that is evidence that the rule may need a clearer boundary. It is not evidence that every card-related Node should be replaced by a RefCounted object.
+:::
+
+## 10.4 - Selecting the right kind of test
+
+Game testing involves more than isolated unit tests. Different tests protect different contracts.
+
+| Test category | Scope | Example |
+|---|---|---|
+| Unit | One rule or model | Armor reduces damage correctly |
+| Integration | Several cooperating systems | Spending a key unlocks a door exactly once |
+| Scene | Engine lifecycle and node behavior | A hitbox reports an overlap |
+| Content validation | Authored assets | All dialogue destinations exist |
+| Regression | Previously failing scenario | Rapid repeated interaction cannot duplicate loot |
+| Smoke | Major application path | Main scene starts and reaches menu |
+| Performance | Representative workload | Large encounter stays within budget |
+| Playtest | Human experience | Combat is readable and satisfying |
+
+These categories overlap. A regression test could be a unit test or a complete scene test. A smoke test is often an integration test with very limited assertions.
+
+A practical portfolio for an RPG contains many fast tests of combat, inventory and dialogue rules, fewer tests that assemble real scenes, and targeted playtests of player experience. For a physics puzzle game, scene tests may account for a larger proportion of meaningful coverage.
+
+Test the lowest level at which a failure can be reproduced accurately. A unit test cannot demonstrate that an Area2D collision mask is correctly configured in a scene, while a full scene test is unnecessarily expensive for a simple arithmetic rule.
+
+## 10.5 - Unit testing without an external framework
+
+Godot can run a script extending SceneTree directly from the command line. This is sufficient for a small test harness and demonstrates the mechanics behind larger frameworks.
+
+```gdscript title="tests/test_key_door.gd"
+extends SceneTree
+
+var _failures: int = 0
+
+func _initialize() -> void:
+    var door := KeyDoorModel.new()
+    _check(not door.unlock(), "Reject unlock without key")
+    door.collect_key()
+    _check(door.unlock(), "Unlock with key")
+    _check(door.key_count() == 0, "Consume exactly one key")
+    _check(door.is_unlocked(), "Door is unlocked")
+    _check(not door.unlock(), "Reject repeated unlock")
+    print("Failures: ", _failures)
+    quit(0 if _failures == 0 else 1)
+
+func _check(condition: bool, message: String) -> void:
+    if not condition:
+        _failures += 1
+        push_error(message)
+```
+
+Run from the directory containing project.godot, with the editor executable available as `godot`:
+
+```bash
+godot --headless --path . --editor --import
+godot --headless --path . --script res://tests/test_key_door.gd
+```
+
+The import step is useful for a fresh checkout, where imported assets and global class metadata may not exist. The test script terminates with a nonzero status when its checks fail. An external runner should also impose a timeout and handle engine-level errors; this minimal harness is not a robust general test runner.
+
+Avoid relying on GDScript assertions alone for the runner. Assertions are a development diagnostic and do not run in release exports. See the [GDScript reference](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_basics.html) and [command-line guide](https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html).
+
+## 10.6 - Test frameworks and fixtures
+
+For a growing suite, a dedicated framework provides discovery, reports, setup and cleanup, parameterized scenarios and asynchronous helpers. Two established Godot-oriented options are [GUT](https://gut.readthedocs.io/en/latest/) and [GdUnit4](https://godot-gdunit-labs.github.io/gdUnit4/latest/). Choose a version compatible with the project's engine release.
+
+The following illustrates a GUT test after installing and enabling a compatible Godot 4 release of the add-on.
+
+```gdscript title="tests/unit/test_key_door.gd"
+extends GutTest
+
+var _door: KeyDoorModel
+
+func before_each() -> void:
+    _door = KeyDoorModel.new()
+
+func test_unlock_without_key_is_rejected() -> void:
+    assert_false(_door.unlock())
+    assert_eq(_door.key_count(), 0)
+    assert_false(_door.is_unlocked())
+
+func test_unlock_consumes_only_one_key() -> void:
+    _door.collect_key()
+    _door.collect_key()
+    assert_true(_door.unlock())
+    assert_false(_door.unlock())
+    assert_eq(_door.key_count(), 1)
+```
+
+The fixture constructs a fresh model before each test. This prevents a successful unlock in one test from affecting another test. Framework features should support independence rather than obscure it.
+
+### Arrange, act, assert
+
+A readable test establishes an initial situation, performs an operation, then verifies the resulting contract. The pattern is particularly valuable for complicated gameplay rules, because the test becomes a concrete example of the rule.
+
+Prefer names describing behavior over names describing implementation. A test called `test_unlock_consumes_only_one_key` survives a change from a dictionary-backed inventory to a slot-backed inventory. A test called `test_internal_dictionary_size` may not.
+
+:::note
+Godot's own engine-source testing infrastructure is not the same thing as a gameplay test framework installed into your project. You do not need to build the engine to test GDScript gameplay models.
+:::
+
+## 10.7 - Test doubles and dependency seams
+
+A test double substitutes a real dependency with a controlled implementation. The purpose is not to eliminate all collaboration. It is to isolate the part of collaboration whose behavior matters to the test.
+
+| Double | Purpose | Game example |
+|---|---|---|
+| Stub | Supply predetermined responses | Fixed loot roll |
+| Fake | Provide a simplified working implementation | In-memory save store |
+| Spy | Record interactions | Record presentation notifications |
+| Mock | Verify expected interactions using explicit expectations | Confirm a reward grant was requested once |
+
+Consider loot selection that depends on a random number generator. Rather than constructing and randomizing a generator inside every loot operation, supply a roll through a narrow contract.
+
+```gdscript title="loot_rule.gd"
+class_name LootRule
+extends RefCounted
+
+static func choose(roll: float) -> StringName:
+    if roll < 0.1:
+        return &"rare"
+    if roll < 0.4:
+        return &"common"
+    return &"none"
+```
+
+Production code calls `LootRule.choose(rng.randf())`. A test supplies 0.0, 0.1, 0.4 and 1.0 directly. This is simpler than mocking the entire random generator.
+
+Likewise, a save workflow can depend on a repository contract whose test implementation stores data in memory. Test the real disk adapter separately, using a disposable path. A test of the workflow should not overwrite a developer's real save slot.
+
+Do not mock the very rules being verified. A combat integration test that replaces the health model, damage policy and inventory with mocks may prove only that the coordinator made calls, not that the resulting gameplay state is valid.
+
+## 10.8 - Testing invariants and edge cases
+
+Example-based tests answer whether particular scenarios work. Invariant tests ask whether important properties remain true across many possible sequences.
+
+Consider an inventory. Its invariants may include nonnegative quantities, a capacity constraint and conservation of unique item identity across transfers. The exact results of individual commands can vary while these properties remain constant.
+
+For a bounded health model, test sequences of healing and damage rather than only one attack.
+
+```gdscript title="health_invariant_example.gd"
+# Illustrative function using the Part 1 HealthComponent.
+# Supply a fresh, initialized component for this check.
+func preserves_health_bounds(health: HealthComponent) -> bool:
+    var rng := RandomNumberGenerator.new()
+    rng.seed = 814
+    for i in range(1000):
+        var amount := rng.randi_range(0, 200)
+        if rng.randf() < 0.5:
+            health.take_damage(amount)
+        else:
+            health.heal(amount)
+        if health.get_health() < 0:
+            return false
+        if health.get_health() > health.max_health:
+            return false
+    return true
+```
+
+This is a simple seeded randomized test, not an exhaustive property-testing framework. Since the example health component cannot heal after death, many generated operations may be no-ops. Improve coverage by generating multiple fresh actors, including low-damage sequences and targeted edge cases.
+
+Important boundaries include empty collections, full capacity, repeated commands, equal-priority candidates, zero duration, stale IDs and incompatible content versions. Invalid input behavior should be explicit: reject, clamp, ignore or report a failure according to the gameplay contract.
+
+When random testing finds a failure, preserve both the seed and the concrete sequence. A smaller fixed regression example often communicates the problem better than the original thousand operations.
+
+## 10.9 - Integration tests and transaction boundaries
+
+The most consequential gameplay bugs often occur between individually correct systems. An inventory correctly removes an item, an equipment model correctly installs an item, but a failed transfer may leave neither system owning it.
+
+A useful integration test expresses the complete operation in terms of its externally visible consequences.
+
+| Scenario | Expected committed state |
+|---|---|
+| Equip owned compatible sword | Sword equipped; ownership conserved |
+| Equip incompatible item | Both inventory and equipment unchanged |
+| Unlock without a key | Door remains locked; inventory unchanged |
+| Unlock with key | One key consumed; door unlocked |
+| Repeated unlock | No additional consumption or reward |
+
+Design integration tests around the coordinator or facade that represents the gameplay operation. Avoid making the test reproduce the coordinator's internal method sequence.
+
+Also test notifications. If an operation changes inventory and quest progress, an observer receiving a completion event should see the final coherent state, not an intermediate state that temporarily violates the rule.
+
+Testing failures is particularly important. Simulate a missing destination, invalid definition, full inventory or rejected save. Verify that unsuccessful operations do not produce misleading success events.
+
+## 10.10 - Scene testing and asynchronous lifecycle
+
+Some behavior can only be tested when a scene participates in the engine. Physics overlaps, animation completion, deferred node deletion, input routing and ready callbacks are examples.
+
+A scene test should establish the relevant lifecycle phase intentionally. The following fragment assumes a Node-based test host already inside the tree.
+
+```gdscript title="scene_test_fragment.gd"
+func check_health_scene(scene: PackedScene) -> bool:
+    var instance := scene.instantiate() as HealthComponent
+    if instance == null:
+        return false
+    add_child(instance)
+    var initialized := instance.get_health() == instance.max_health
+    instance.queue_free()
+    await get_tree().process_frame
+    return initialized and not is_instance_valid(instance)
+```
+
+The example expects the PackedScene root to be a HealthComponent with synchronous initialization. It is a lifecycle illustration rather than a general test helper. For physics queries, allow the relevant physics step to occur; waiting for an arbitrary process frame does not guarantee that a particular collision event has been delivered.
+
+### Avoiding flaky scene tests
+
+Do not assume a fixed wall-clock delay makes asynchronous operations complete. Await a documented completion signal or a bounded sequence of simulation steps. Always have a timeout at the runner level so a missing signal cannot hang CI indefinitely.
+
+Control random inputs, avoid shared global state, and clean up scenes after each test. For UI tests, check relevant state and interactions instead of pixel-perfect screenshots unless visual output itself is the contract.
+
+Headless execution is valuable for model and many scene tests, but it cannot establish that GPU rendering, audio playback or platform-specific input works correctly on the shipped target.
+
+## 10.11 - Validating authored content
+
+Data-driven design transfers some failure modes from scripts to assets. A dialogue graph can parse successfully while pointing to a nonexistent destination; a weapon Resource can be valid while containing a negative reload duration.
+
+Treat authored content as an input to the game with explicit validation rules. Run checks in the editor, in automated tests, or at a controlled catalog assembly boundary.
+
+```gdscript title="content_validator.gd"
+class_name ContentValidator
+extends RefCounted
+
+static func validate_ids(ids: Array[StringName]) -> PackedStringArray:
+    var errors := PackedStringArray()
+    var seen: Dictionary = {}
+    for id in ids:
+        if id == &"":
+            errors.append("Empty content ID")
+        elif seen.has(id):
+            errors.append("Duplicate content ID: " + String(id))
+        else:
+            seen[id] = true
+    return errors
+```
+
+Extend validation to referenced IDs, numeric ranges, required scenes, supported effect types, dialogue destinations and impossible configuration combinations. Report the asset path and field so an author can fix the error without inspecting the whole catalog.
+
+Distinguish invalid data from intentional design. A dialogue cycle may be desirable for repeated questions. A cycle is only an error when the rules require an acyclic graph or when it permits an unbounded automatic traversal.
+
+Prefer testing the actual authored assets rather than only synthetic test definitions. New content can introduce failures without any gameplay script changing.
+
+## 10.12 - Continuous integration and repeatable builds
+
+Automated testing is most valuable when it runs consistently. A local test command should be reproducible on a clean checkout and on a CI runner.
+
+A practical pipeline is:
+
+```text
+Checkout source and pinned dependencies
+    -> Install matching Godot editor executable
+    -> Import project assets
+    -> Validate content and run tests
+    -> Build selected export (if required)
+    -> Store logs, reports and artifacts
+```
+
+For example, after provisioning Godot and a compatible GUT release, a shell step could run:
+
+```bash
+set -e
+godot --headless --path . --editor --import
+godot --headless --path . -s addons/gut/gut_cmdln.gd -gdir=res://tests/unit -gexit
+```
+
+This assumes a shell supporting `set -e` and a correctly installed GUT add-on. See the [GUT command-line reference](https://gut.readthedocs.io/en/latest/Command-Line.html) for configuration and reporting options. GdUnit4 has its own [CI documentation](https://godot-gdunit-labs.github.io/gdUnit4/latest/faq/ci/).
+
+Pin the engine version, test framework and other dependencies. Test that your chosen runner reports a deliberate test failure as a failed job, not merely a log message. Apply a timeout to prevent hung processes from occupying the runner indefinitely. Publish machine-readable test reports when supported.
+
+A full matrix of exports is not necessary on every commit to a prototype. A fast test suite on pull requests and targeted export or device checks before releases is a reasonable starting point.
+
+:::caution
+Successful import is not a substitute for successful tests, and a headless test run is not a substitute for launching an actual release export on the intended hardware.
+:::
+
+## 10.13 - Debugging as an architectural activity
+
+Debugging a game requires reconstructing how state arrived at its current value. The difficulty depends on how responsibilities and communication are arranged.
+
+Suppose an NPC attacks after the player has left the room. Start by determining which system believed the target was valid, which action executor accepted the attack, and whether the session or room was still active.
+
+| Symptom | First question |
+|---|---|
+| Health unexpectedly changes | Who performed the authoritative mutation? |
+| Action runs twice | How many commands or subscriptions triggered it? |
+| UI shows stale information | Is it bound to the current model? |
+| NPC acts after room exit | Which lifetime owns its action and callback? |
+| Save restores inconsistent state | Was the snapshot coherent and fully validated? |
+| Behavior changes with node order | Is a hidden temporal dependency present? |
+
+The [Godot debugging tools](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/overview_of_debugging_tools.html) include breakpoints, debugger inspection and runtime scene inspection. Use these to inspect actual values and relationships rather than infer them from the editor's authored scene alone.
+
+A useful debugging procedure is to reproduce the bug, identify the first incorrect state transition, find the owner of that transition, then inspect its inputs. The final incorrect symptom is often several operations removed from the initiating mistake.
+
+## 10.14 - Structured traces and gameplay observability
+
+Ordinary log statements are helpful, but scattered messages such as `attack` and `done` become difficult to interpret when multiple entities act concurrently.
+
+Record enough context to connect an operation to its consequences.
+
+```gdscript title="gameplay_trace.gd"
+class_name GameplayTrace
+extends RefCounted
+
+var enabled: bool = false
+var _sequence: int = 0
+
+func record(operation_id: int, actor_id: StringName,
+        event: StringName, detail: String) -> void:
+    if not enabled:
+        return
+    _sequence += 1
+    print("%d op=%d actor=%s event=%s %s" % [
+        _sequence, operation_id, actor_id, event, detail
+    ])
+```
+
+A coordinator can assign an operation ID when accepting a command and pass it along to relevant diagnostics. A trace could show validation, rejection, commitment and notification.
+
+```text
+41 op=9 actor=guard event=attack_requested target=player
+42 op=9 actor=guard event=attack_rejected reason=target_gone
+43 op=10 actor=player event=travel_committed room=archive
+```
+
+A trace should observe the system rather than control it. Keep diagnostic calls inexpensive when disabled, avoid logging every entity every frame, and do not put sensitive player information in logs. For long simulations, use a bounded history instead of storing unlimited events in memory.
+
+For complex AI, add an inspector or debug overlay showing current intent, candidate scores, rejected actions and transition reasons. The key is explaining a decision, not merely showing its result.
+
+## 10.15 - Deterministic reproduction and replay
+
+Part 7 introduced simulation reproducibility. Here the focus is using it to investigate failures and validate changes.
+
+A reproducible scenario needs more than a seed. It may require initial state, content versions, command ordering, time-step policy and the exact engine/build version.
+
+```gdscript title="replay_example.gd"
+# A pure rule example; no physics or wall-clock dependencies.
+func replay_rolls(seed_value: int, count: int) -> Array[int]:
+    var rng := RandomNumberGenerator.new()
+    rng.seed = seed_value
+    var results: Array[int] = []
+    for i in range(count):
+        results.append(rng.randi_range(1, 6))
+    return results
+```
+
+A seed initializes a random stream; saving the generator's state allows continuing an existing stream. Godot does not promise that its underlying algorithm remains identical across engine releases. Consult [RandomNumberGenerator](https://docs.godotengine.org/en/stable/classes/class_randomnumbergenerator.html).
+
+Separate gameplay and cosmetic random streams. Adding a random particle effect should not alter the next loot roll. Iterate simulation entities in an explicitly defined order where order matters. For replay records, store stable IDs instead of runtime instance IDs.
+
+### Reproducibility levels
+
+| Level | Suitable goal |
+|---|---|
+| Repeatable rule | Unit and regression tests |
+| Repeatable command sequence | Turn-based simulation and bug reports |
+| Repeatable same-build session | Debugging a specific gameplay incident |
+| Cross-platform deterministic simulation | Specialized lockstep or competitive requirements |
+
+Godot physics and floating-point computations should not be assumed to provide exact cross-platform determinism. A game requiring it must establish and test a dedicated simulation contract. For many single-player games, repeatable model-level commands and approximate physical reproduction are sufficient.
+
+## 10.16 - Performance budgets and representative workloads
+
+A performance target is a constraint on the player experience. A performance budget is an engineering allocation used to diagnose whether that target can be reached.
+
+| Target rate | Time per frame |
+|---|---:|
+| 30 FPS | 33.33 ms |
+| 60 FPS | 16.67 ms |
+| 120 FPS | 8.33 ms |
+
+These are mathematical frame periods, not the time available exclusively to gameplay scripts. Rendering, physics, audio, engine overhead and synchronization also contribute. CPU and GPU execution can overlap, so do not simply add every profiler category together and assume the result is the frame time.
+
+A sample 60 FPS project might initially aim for script simulation below 3 ms in a crowded scene and reserve additional headroom for spikes. This is an illustrative goal, not a universal budget. The suitable allocation depends on hardware, renderer, gameplay fidelity and the rest of the frame.
+
+### Define the workload first
+
+A benchmark must represent a meaningful scenario. If the intended game contains crowds, test a crowd, not an empty scene. If its difficult workload is loading a long campaign, use a representative campaign with many entities and objectives.
+
+Record the engine version, export configuration, renderer, platform, resolution, entity count, test scenario and warm-up procedure. Run several measurements after assets and shaders have had an opportunity to initialize, and separately measure cold-start and loading behavior where those matter.
+
+Average FPS alone can obscure intermittent stalls. Track frame-time distributions and notable spikes, including the 95th or 99th percentile when you have sufficient samples. A 99th-percentile frame time of 30 ms means the slowest approximately one percent of sampled frames are at or beyond that vicinity; it does not mean 99 percent of frames took 30 ms.
+
+## 10.17 - Profiling Godot projects
+
+The first task in optimization is identifying the limiting resource. Guessing based on the most complicated script is unreliable.
+
+Godot provides several complementary diagnostic tools. Consult the [Debugger panel](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/debugger_panel.html) and [Profiler](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/the_profiler.html) documentation for your installed version.
+
+| Tool | Investigate |
+|---|---|
+| Profiler | Script execution, physics and frame timing |
+| Visual Profiler | Rendering-related CPU and GPU costs |
+| Monitors | Time-series indicators such as memory and node counts |
+| Remote scene tree | Runtime hierarchy and unexpected surviving objects |
+| Manual timing | A specifically identified operation |
+| External platform profiler | Native execution or deeper GPU investigation |
+
+Start with the ordinary Profiler when gameplay or physics is suspected. Capture a representative interval, select a slow frame, then examine call counts and time spent. Inclusive time includes work performed by called functions; self time focuses on the function itself. A coordinator may show high inclusive cost because it calls an expensive subsystem, not because its own statements are expensive.
+
+When the rendering path is suspected, use the Visual Profiler and relevant rendering monitors. Rendering-related CPU measurements are not a complete accounting of gameplay scripting and physics.
+
+Profiling has overhead. Compare like configurations and confirm important findings with a representative export. A function measured under the editor with instrumentation enabled is not necessarily representative of release behavior on target hardware.
+
+### Manual timing
+
+```gdscript title="timed_operation.gd"
+func measure_operation(operation: Callable) -> int:
+    var started := Time.get_ticks_usec()
+    operation.call()
+    return Time.get_ticks_usec() - started
+```
+
+This is useful for synchronous operations only. It does not measure asynchronous completion or establish GPU execution time. For microbenchmarks, repeat operations, use sufficiently large batches to reduce timer noise, and make sure the measured work is the same on both sides of a comparison.
+
+## 10.18 - CPU optimization: changing the right architecture
+
+A CPU-bound game can be limited by game scripts, physics, navigation, rendering preparation or engine overhead. The appropriate optimization depends on the diagnosed cost.
+
+Suppose 1,000 NPCs evaluate every other NPC each physics tick. There are approximately one million pair checks if all pairs are visited in both directions, before considering the cost of each check. Optimizing a few arithmetic operations may help less than avoiding most of those checks through spatial partitioning.
+
+| Observed cost | Candidate improvement | Architectural consequence |
+|---|---|---|
+| Repeated identical calculations | Cache with explicit invalidation | Derived data needs an owner |
+| Unnecessary all-pairs queries | Spatial index | Index updates become part of simulation |
+| Too many independent callbacks | Batch processing | Scheduling moves to a coordinator |
+| Expensive decisions every frame | Time slicing or event-driven reevaluation | Decision freshness becomes an explicit policy |
+| Repeated costly allocations | Reuse buffers or pool instances | Reset and ownership contracts become necessary |
+| Scripting overhead in proven hotspot | Typed code or native implementation | New implementation and deployment costs |
+
+Part 7 covers these patterns in more detail. Here the central requirement is verifying that an optimization preserves gameplay behavior. Reducing an NPC's decision rate may change its responsiveness, which could be acceptable or unacceptable depending on its role.
+
+### Optimize algorithmic work before syntax
+
+The following code computes a count without creating a temporary filtered array:
+
+```gdscript title="count_nearby.gd"
+func count_nearby(origin: Vector2, positions: PackedVector2Array,
+        radius: float) -> int:
+    var radius_squared := radius * radius
+    var count: int = 0
+    for position in positions:
+        if origin.distance_squared_to(position) <= radius_squared:
+            count += 1
+    return count
+```
+
+The squared-distance comparison avoids taking a square root for each position. However, the function still visits every position. If it is called for every agent, the broad algorithmic scaling problem remains. Use a suitable spatial query when profiling shows that repeated full scans are the limiting work.
+
+For deeper engine-oriented discussion see [CPU optimization](https://docs.godotengine.org/en/stable/tutorials/performance/cpu_optimization.html). Do not infer a universal entity threshold from a benchmark performed on someone else's hardware.
+
+## 10.19 - GPU, rendering and presentation scalability
+
+A slow frame does not necessarily mean that gameplay architecture is inefficient. A scene can contain inexpensive gameplay models and still exceed GPU capacity through lighting, shadows, transparency, effects or resolution.
+
+Change one diagnostic variable at a time. Compare a lower render resolution, simpler materials or disabled effects. A substantial improvement after reducing render workload is evidence about the bottleneck, not proof that every rendering feature is expensive.
+
+| Rendering pressure | Candidate investigation |
+|---|---|
+| Many similar visible objects | Batching or MultiMesh where suitable |
+| Large transparent effects | Overdraw and screen coverage |
+| Complex lighting or shadows | Light counts, shadow settings and renderer |
+| Excessive visible geometry | Culling and level of detail |
+| Shader or resource stalls | Cold and warmed workload comparisons |
+| Platform-specific problems | Device renderer and export configuration |
+
+A simulation can retain one authoritative model while changing its presentation implementation. This is a major advantage of the hybrid architecture in Part 7: visual detail can vary by platform without rewriting combat or world rules.
+
+A MultiMesh is useful when many objects share suitable geometry and rendering configuration. It is not an automatic replacement for interactive entity scenes. Individual interactions, culling behavior and visual variation must still be accounted for.
+
+See Godot's [GPU optimization](https://docs.godotengine.org/en/stable/tutorials/performance/gpu_optimization.html) and [performance overview](https://docs.godotengine.org/en/stable/tutorials/performance/index.html). Measure the actual renderer and target device rather than assuming a desktop result applies to mobile or web.
+
+## 10.20 - Memory, ownership and lifecycle leaks
+
+An architecture may appear correct during a single playthrough and fail after repeated level loads or session restarts. Such failures often involve ownership rather than the cost of one operation.
+
+A Node that has been removed from the tree is not automatically freed. RefCounted objects can remain alive through retained references or reference cycles. Shared Resources may legitimately survive scene changes while references remain. Distinguish expected caching and persistence from unintentional retention.
+
+### Lifecycle stress test
+
+1. Launch the game and reach a stable menu.
+2. Record node and object counts, memory indicators, and relevant custom counters.
+3. Start a session, enter a representative level, then return to the menu.
+4. Repeat the same operation several times, allowing deferred cleanup to complete.
+5. Compare equivalent lifecycle points and investigate continuing growth.
+
+Memory does not necessarily return exactly to its initial value. Allocators, caches and imported resources can retain capacity. A consistent increase in surviving session-owned entities or orphan nodes is stronger evidence than one fluctuating memory reading.
+
+```gdscript title="lifecycle_monitor.gd"
+func log_lifecycle_counts() -> void:
+    print("nodes=", Performance.get_monitor(
+        Performance.OBJECT_NODE_COUNT))
+    print("orphans=", Performance.get_monitor(
+        Performance.OBJECT_ORPHAN_NODE_COUNT))
+    print("resources=", Performance.get_monitor(
+        Performance.OBJECT_RESOURCE_COUNT))
+```
+
+Some monitors are unavailable or less informative in certain release configurations. Check the [Performance API](https://docs.godotengine.org/en/stable/classes/class_performance.html) for availability. A detached Node intentionally awaiting reuse in a pool may also contribute to orphan counts; interpret measurements in context.
+
+Common sources of retention include persistent services holding obsolete session references, unfreed detached nodes, unbounded logs, pending asynchronous work, and reference-counted objects holding each other. The remedy is an explicit lifetime policy, not indiscriminate manual freeing.
+
+## 10.21 - Measuring gameplay-specific indicators
+
+Generic performance counters tell you how the application is behaving; gameplay counters help explain why.
+
+For an NPC simulation, it can be useful to track active agents, queued decisions, decisions processed per tick and maximum queue age. For a card game, count pending effects, resolution depth and active visual transitions. Such measurements can expose unexpected work even when FPS appears acceptable.
+
+```gdscript title="decision_monitor.gd"
+extends Node
+
+const MONITOR_ID: StringName = &"gameplay/pending_decisions"
+var pending_decisions: int = 0
+var _registered: bool = false
+
+func _ready() -> void:
+    if not Performance.has_custom_monitor(MONITOR_ID):
+        Performance.add_custom_monitor(MONITOR_ID, _read_pending)
+        _registered = true
+
+func _exit_tree() -> void:
+    if _registered:
+        Performance.remove_custom_monitor(MONITOR_ID)
+        _registered = false
+
+func _read_pending() -> int:
+    return pending_decisions
+```
+
+Place one instance at the boundary responsible for tracking pending decisions and update its count when work is queued or completed. This example registers a global monitor name, so it is designed for a single active monitor owner. Multiple simultaneous sessions would need distinct names or an application-level aggregator. Registration in this example assumes a fresh instance for each session; a reused node would need explicit re-registration.
+
+See [Custom performance monitors](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/custom_performance_monitors.html) for more details.
+
+Use instrumentation sparingly. Polling expensive gameplay queries merely to render a diagnostic graph can distort the workload. Maintain cheap counters at existing mutation boundaries where practical.
+
+## 10.22 - Refactoring, technical debt and architectural erosion
+
+Refactoring means restructuring an implementation while retaining its externally observable behavior. Adding new functionality or changing gameplay rules is a separate activity, even when both are part of the same development effort. Martin Fowler describes the discipline in [Refactoring](https://martinfowler.com/books/refactoring.html).
+
+Consider a player script that has gradually accumulated movement, inventory, dialogue and save handling. Rewriting it from scratch may introduce a long period in which none of those features work. A safer approach is to extract one responsibility while preserving the existing public interface.
+
+```text
+Before: Player.unlock_door() implements the entire rule
+
+Step 1: Record expected success and failure behavior in tests
+Step 2: Move the rule into a session-owned model
+Step 3: Keep Player.unlock_door() forwarding to that model
+Step 4: Move callers to the new boundary where appropriate
+Step 5: Remove the temporary forwarding method if obsolete
+```
+
+The temporary forwarding method is not necessarily bad design. It is a migration seam. The important distinction is whether it remains useful or is left behind without a purpose.
+
+### Technical debt is contextual
+
+A temporary hardcoded dialogue response may be a reasonable decision during a prototype. It becomes costly when hundreds of authored conversations require modifications to the same script. Debt becomes relevant when it increases the cost or risk of future work.
+
+| Signal | Possible response |
+|---|---|
+| Same bug reappears in multiple implementations | Centralize the relevant rule and add regression tests |
+| New content requires editing a coordinator | Consider a configurable definition or strategy |
+| Frequent changes cross many modules | Reconsider responsibility boundaries |
+| Initialization repeatedly fails | Make dependency and lifecycle contracts explicit |
+| Framework prevents a simple feature | Remove or bypass unnecessary abstractions |
+| Stable, ugly code rarely changes | Leave it alone unless it creates real risk |
+
+Keep a small debt register when a compromise is deliberate: describe the problem, consequence, trigger for revisiting it and a bounded improvement. Do not create an indefinite backlog of theoretical imperfections. See Fowler's [Technical Debt](https://martinfowler.com/bliki/TechnicalDebt.html) and [Code Smell](https://martinfowler.com/bliki/CodeSmell.html).
+
+## 10.23 - Integrated case study: evolving a combat laboratory safely
+
+This laboratory demonstrates how tests, diagnostics and a measured change can work together. It intentionally excludes scenes, animation and physics so the authoritative rules can be verified independently. The resulting model can subsequently be attached to a Node-based presentation.
+
+### Requirements and observable contract
+
+An encounter has a target with ten health points. An attack has a nonempty operation ID and a positive amount. The target cannot lose more health than it has. A successfully accepted ID cannot be applied again. A defeated target rejects further attacks. The model emits one notification after each successful operation, and observers must see committed state.
+
+For the initial laboratory, assume synchronous, single-threaded commands, bounded IDs within one encounter, and no resurrection. Reentrant attacks attempted during notification are rejected. IDs of rejected commands are not reserved, so a caller can retry a rejected command later. These are explicit policy choices, not universal combat rules.
+
+### Initial model
+
+```gdscript title="lab_encounter_model.gd"
+class_name LabEncounterModel
+extends RefCounted
+
+signal attack_applied(operation_id: StringName, damage: int,
+    remaining_health: int)
+
+var _health: int = 10
+var _accepted_ids: Array[StringName] = []
+var _notifying: bool = false
+
+func health() -> int:
+    return _health
+
+func apply_attack(operation_id: StringName, amount: int) -> bool:
+    if _notifying or operation_id == &"" or amount <= 0:
+        return false
+    if _health == 0 or _accepted_ids.has(operation_id):
+        return false
+
+    var applied := mini(amount, _health)
+    _accepted_ids.append(operation_id)
+    _health -= applied
+
+    _notifying = true
+    attack_applied.emit(operation_id, applied, _health)
+    _notifying = false
+    return true
+```
+
+The model is the authority over health and accepted operation identity. There is no separate death flag that might diverge from health. All validation occurs before mutation. The signal is emitted only after the ID and health are committed. The notification guard rejects direct nested calls while allowing ordinary calls after notification returns.
+
+### Build the regression suite
+
+Create a fresh Godot project and place the model above at `res://lab_encounter_model.gd`. Create a tests directory and the following script. It is independent of third-party test frameworks.
+
+```gdscript title="tests/test_lab_encounter.gd"
+extends SceneTree
+
+var _failures: int = 0
+var _model: LabEncounterModel
+var _events: Array[Array] = []
+var _nested_accepted: bool = false
+var _try_nested: bool = false
+
+func _initialize() -> void:
+    _model = LabEncounterModel.new()
+    _model.attack_applied.connect(_on_attack_applied)
+
+    _check(not _model.apply_attack(&"", 1), "Reject empty ID")
+    _check(not _model.apply_attack(&"a", 0), "Reject zero damage")
+    _check(_model.health() == 10, "Invalid input changes nothing")
+    _check(_events.is_empty(), "No notification for rejection")
+
+    _try_nested = true
+    _check(_model.apply_attack(&"a", 3), "Accept first attack")
+    _try_nested = false
+    _check(not _nested_accepted, "Reject nested operation")
+    _check(_model.health() == 7, "Three damage applied")
+    _check(_events == [[&"a", 3, 7, 7]], "Committed event payload")
+
+    _check(not _model.apply_attack(&"a", 3), "Reject duplicate ID")
+    _check(_model.apply_attack(&"b", 100), "Accept lethal attack")
+    _check(_model.health() == 0, "Clamp lethal damage")
+    _check(not _model.apply_attack(&"c", 1), "Reject after defeat")
+    _check(_events == [[&"a", 3, 7, 7], [&"b", 7, 0, 0]],
+        "Exactly two committed events")
+
+    var second := LabEncounterModel.new()
+    _check(second.apply_attack(&"a", 1), "Fresh encounter is independent")
+    _check(second.health() == 9, "Fresh health is independent")
+
+    _model.attack_applied.disconnect(_on_attack_applied)
+    print("Failures: ", _failures)
+    quit(0 if _failures == 0 else 1)
+
+func _on_attack_applied(id: StringName, damage: int, remaining: int) -> void:
+    _events.append([id, damage, remaining, _model.health()])
+    if _try_nested:
+        _nested_accepted = _model.apply_attack(&"nested", 1)
+
+func _check(condition: bool, message: String) -> void:
+    if not condition:
+        _failures += 1
+        push_error(message)
+```
+
+From the project directory, run:
+
+```bash
+godot --headless --path . --editor --import
+godot --headless --path . --script res://tests/test_lab_encounter.gd
+```
+
+The intended result is zero failures. The scripts are illustrative and this result has not been verified by runtime execution during preparation of the handbook. If the test fails, investigate before proceeding. Record the actual output as your baseline.
+
+### Establish a performance question
+
+The model uses an Array to remember accepted IDs. Each membership query potentially visits many stored entries. This may be unimportant when a target receives a handful of attacks; it may matter when an encounter model is adapted to a long-lived event stream.
+
+Do not benchmark the ten-health model directly with thousands of attacks: most attacks would be rejected after defeat, and the test would measure the wrong behavior. Instead, isolate the membership operation and evaluate its scaling on representative IDs. A separate microbenchmark can compare a linear Array scan with a Dictionary membership query.
+
+```gdscript title="tests/benchmark_membership.gd"
+extends SceneTree
+
+func _initialize() -> void:
+    for size in [100, 1000, 10000]:
+        _compare(size, 10000)
+    quit()
+
+func _compare(size: int, queries: int) -> void:
+    var ids: Array[StringName] = []
+    var lookup: Dictionary = {}
+    for i in range(size):
+        var id := StringName("attack_%d" % i)
+        ids.append(id)
+        lookup[id] = true
+
+    var probes: Array[StringName] = []
+    for i in range(queries):
+        probes.append(StringName("attack_%d" % (i % (size * 2))))
+
+    var array_hits: int = 0
+    var start := Time.get_ticks_usec()
+    for probe in probes:
+        if ids.has(probe):
+            array_hits += 1
+    var array_us := Time.get_ticks_usec() - start
+
+    var dictionary_hits: int = 0
+    start = Time.get_ticks_usec()
+    for probe in probes:
+        if lookup.has(probe):
+            dictionary_hits += 1
+    var dictionary_us := Time.get_ticks_usec() - start
+
+    print("size=%d array_us=%d dictionary_us=%d hits=%d/%d" % [
+        size, array_us, dictionary_us, array_hits, dictionary_hits])
+```
+
+Run this independently. The hit counts should match because the two implementations evaluate the same membership question. This benchmark excludes construction and memory costs, and its query distribution varies with the set size. It therefore illustrates one specific operation, not a complete encounter benchmark. Repeat with different access distributions, warm-up and reversed measurement order if you intend to draw a quantitative conclusion.
+
+### Introduce a bounded architectural change
+
+If the membership workload justifies it, replace the Array field with a Dictionary and change the insertion operation:
+
+```gdscript
+var _accepted_ids: Dictionary = {}
+```
+
+```gdscript
+_accepted_ids[operation_id] = true
+```
+
+The existing `.has()` expression remains valid. All other gameplay behavior should be unchanged. Rerun the regression suite. The public contract, not the choice of container, establishes the expected behavior.
+
+The Dictionary is a reasonable choice for membership, but it has different memory and construction characteristics. If insertion order or replay serialization matters, define those requirements before replacing the representation. In this particular laboratory, membership is the only required operation.
+
+### Extend the boundary without breaking it
+
+Suppose the next gameplay requirement introduces armor. You can initially add a straightforward calculation to the authoritative operation. If multiple damage policies subsequently emerge, extract an independently testable policy as described in Part 5. Maintain the encounter's contract and update tests intentionally where the gameplay rules change.
+
+If you add a scene-based HUD, it should query current health when binding and subscribe to subsequent attack notifications. An animation should not independently subtract health. If you add persistence, define whether accepted operation IDs must survive save and load. If you add multiplayer, authoritative networking and deduplication introduce new requirements beyond this laboratory.
+
+### Acceptance criteria
+
+- The baseline tests pass on your installed Godot version.
+- Deliberately removing duplicate protection causes a test to fail.
+- The microbenchmark reports equivalent membership results for both containers.
+- Changing the container leaves the encounter regression suite unchanged and passing.
+- You can explain what the benchmark measures and what it omits.
+- No new framework, Autoload or global event bus is required.
+
+## 10.24 - Evolving prototypes into complete games
+
+A prototype exists to answer a question. Production exists to deliver a reliable player experience. They have different architectural needs.
+
+A prototype exploring whether a dash feels good may use one character script and a few exported properties. When enemies, knockback and cooldowns begin interacting with movement, a locomotion controller and an explicit state machine may become justified. When several characters share those mechanics, reusable components may become appropriate.
+
+| Stage | Main concern | Useful architecture |
+|---|---|---|
+| Mechanic experiment | Discover whether the idea works | Direct implementation and easy tuning |
+| Vertical slice | Prove core systems cooperate | Clear state ownership and a few stable boundaries |
+| Content expansion | Create variants efficiently | Resources, catalogs and content validation |
+| Production | Reliability and compatibility | Automated tests, persistence contracts and lifecycle policy |
+| Release | Real target performance and usability | Export checks, profiling and targeted optimization |
+| Maintenance | Safe changes | Regression tests and incremental refactoring |
+
+These are not mandatory gates. A small finished game may never need a generalized ability framework or persistent world model. A technically ambitious prototype may need a specialized simulation early because testing its feasibility is the entire point.
+
+Avoid restarting merely because the current architecture does not resemble a hypothetical final architecture. First establish the next feature or measurable defect. Change the boundary that actually obstructs it.
+
+## 10.25 - Architectural review and decision reference
+
+Use architectural reviews at meaningful milestones, not as a prerequisite for every small implementation. An effective review should identify actionable risks and a decision, rather than produce a catalogue of abstract best practices.
+
+| Question | Evidence to inspect |
+|---|---|
+| Who owns each important gameplay fact? | State mutation paths and persistence mapping |
+| Are lifetime boundaries explicit? | Session restart and scene transition tests |
+| Do dependencies match responsibilities? | Injected references, global lookups and module APIs |
+| Can behavior be reproduced? | Tests, traces, seeds and command records |
+| Can authors add content safely? | Asset schemas and validation output |
+| Is the performance target met? | Representative device captures |
+| Is complexity justified? | Current requirements and measured costs |
+| Can the next feature be implemented locally? | Actual change history and anticipated work |
+
+### Choosing the next intervention
+
+| Observed problem | First intervention | Avoid initially |
+|---|---|---|
+| Intermittent duplicate rewards | Reproduction and regression test | Replacing all signals |
+| Large frame-time spikes | Profile the affected workload | Migrating the entire game to ECS |
+| Many invalid content assets | Schema and catalog validation | A custom editor framework |
+| Unclear session teardown | Audit state ownership and references | Adding more persistent managers |
+| Repeated gameplay variation | Extract a focused Strategy or Resource | A universal rule engine |
+| Difficult code but no current change pressure | Record the risk if meaningful | A wholesale rewrite |
+
+### Record consequential decisions
+
+A lightweight architecture decision record can be a short Markdown file containing the context, chosen approach, alternatives, trade-offs and revisit conditions. For example:
+
+```text
+Decision: Keep combat resolution synchronous and model-owned.
+Context: A single-player tactical game resolves one action at a time.
+Alternatives: Global event bus; asynchronous effect queue.
+Reason: Direct calls make validation and failure outcomes explicit.
+Consequence: Multi-stage effects need an explicit resolution policy.
+Revisit when: Actions require interruption or deferred rule execution.
+```
+
+This makes the reasoning discoverable months later. It does not require documenting every class or insignificant implementation choice.
+
+## 10.26 - Practical exercises
+
+### Exercise A - Regression laboratory
+
+**Objective:** Develop a test around a real gameplay failure instead of relying on manual reproduction.
+
+Choose an existing interaction, inventory, movement or health mechanic. Identify an edge case and express the expected outcome in a small test. Deliberately introduce a defect to verify that the test detects it, then restore the correct implementation.
+
+**Acceptance criteria:** The scenario is reproducible from a fresh state; the test fails for the intentional defect and passes after restoration; the test checks externally meaningful behavior; execution does not depend on an existing save or unrelated scene.
+
+### Exercise B - Lifecycle stress test
+
+**Objective:** Understand whether your ownership architecture behaves correctly across repeated sessions.
+
+Create a menu, a session and two replaceable levels. Record relevant runtime counts at equivalent lifecycle points and repeat twenty start/transition/return cycles. Investigate any steadily growing count that should belong to a destroyed session.
+
+**Acceptance criteria:** Session state resets correctly; application settings survive; no old world continues processing; any retained objects or memory are explained; a lifecycle regression is documented and tested where possible.
+
+### Exercise C - Performance investigation
+
+**Objective:** Make a measured optimization rather than a speculative one.
+
+Create a representative agent or projectile workload with a configurable population. Establish baseline frame timings and use Godot's profiler to locate a bottleneck. Apply one targeted change, such as batching or spatial partitioning, and compare equivalent workloads.
+
+**Acceptance criteria:** Record the hardware and configuration; preserve the intended gameplay contract; collect several comparable measurements; report the trade-offs; revert the change if it does not justify its complexity.
+
+### Exercise D - Incremental architectural extraction
+
+**Objective:** Improve an existing feature without restarting the project.
+
+Identify one script containing a meaningful mix of responsibilities. Write or record tests for its behavior. Extract a focused model, policy or component and migrate callers in small steps. Do not introduce a general-purpose framework.
+
+**Acceptance criteria:** Existing behavior remains intact; the extracted responsibility has clear ownership and dependencies; the number of unnecessary cross-boundary changes decreases; the project remains runnable throughout the migration.
+
+### Exercise E - Handbook capstone: a small complete game
+
+**Objective:** Apply architectural judgment across an entire development cycle.
+
+Choose a small original game with one primary mechanic, a beginning, a failure or success condition and a restart. Write the core rules and define a minimal scene structure. Add architecture only in response to concrete requirements. Include at least one model test, one lifecycle test, one content validation check where applicable, and one representative performance capture.
+
+**Acceptance criteria:** A playable export exists; another person can understand the core loop; you can explain the important state owners and dependencies; you can reproduce and fix a defect; you can identify one architectural decision that was justified and one abstraction you deliberately avoided.
+
+This is an engineering capstone, not a requirement to produce a commercially polished game. Completing a small project is the goal.
+
+## 10.27 - Chapter and handbook summary
+
+The ten main chapters build a progression from local architectural decisions to complete application design and maintenance.
+
+| Part | Core contribution |
+|---|---|
+| 1 - Thinking architecturally | Responsibilities, ownership and appropriate lifetimes |
+| 2 - Scene architecture | Composition and reusable capabilities |
+| 3 - Communication | Explicit contracts and predictable coordination |
+| 4 - Data and state | Configuration, runtime models and persistence |
+| 5 - Behavioral patterns | Selecting and executing gameplay behavior |
+| 6 - Creational and structural patterns | Construction, assembly and adaptation |
+| 7 - Game-specific patterns | Simulation and performance-sensitive architecture |
+| 8 - Gameplay systems | Combining patterns into practical features |
+| 9 - Application architecture | Sessions, transitions and module boundaries |
+| 10 - Scaling and evolution | Testing, observation and evidence-based change |
+
+There is no universal final structure into which every Godot game should evolve. The most useful result of this guide is the ability to recognize a problem, choose an appropriate level of abstraction, implement a solution, and establish whether it actually improved the game.
+
+A simple scene with a clear responsibility is often a better architectural choice than an elaborate framework. A carefully designed subsystem is justified when the game has requirements that genuinely benefit from it. Both decisions require judgment.
+
+:::tip[Final architectural principle]
+Build working gameplay, protect its rules, observe its behavior, and let architecture evolve in response to evidence. The purpose of architecture is to make the game easier to complete, maintain and extend, not to maximize the number of patterns it contains.
+:::
+
+## 10.28 - Chapter references
+
+### Official Godot documentation
+
+- [GDScript reference](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_basics.html) and [GDScript warning system](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/warning_system.html) - assertions, typing-related diagnostics and language behavior.
+- [Command line tutorial](https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html) - headless execution, importing and exports.
+- [Overview of debugging tools](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/overview_of_debugging_tools.html), [Debugger panel](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/debugger_panel.html), and [The Profiler](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/the_profiler.html) - runtime inspection and timing.
+- [Performance](https://docs.godotengine.org/en/stable/classes/class_performance.html) and [Custom performance monitors](https://docs.godotengine.org/en/stable/tutorials/scripting/debug/custom_performance_monitors.html) - built-in and game-specific instrumentation.
+- [Performance overview](https://docs.godotengine.org/en/stable/tutorials/performance/index.html), [General optimization tips](https://docs.godotengine.org/en/stable/tutorials/performance/general_optimization.html), [CPU optimization](https://docs.godotengine.org/en/stable/tutorials/performance/cpu_optimization.html), and [GPU optimization](https://docs.godotengine.org/en/stable/tutorials/performance/gpu_optimization.html) - performance investigation and engine capabilities.
+- [RandomNumberGenerator](https://docs.godotengine.org/en/stable/classes/class_randomnumbergenerator.html) - seeds, generator state and reproducibility.
+
+### Gameplay testing frameworks
+
+- [GUT documentation](https://gut.readthedocs.io/en/latest/) and [GUT command-line guide](https://gut.readthedocs.io/en/latest/Command-Line.html) - GDScript testing and automation.
+- [GdUnit4 documentation](https://godot-gdunit-labs.github.io/gdUnit4/latest/) and [Continuous Integration Testing](https://godot-gdunit-labs.github.io/gdUnit4/latest/faq/ci/) - unit and scene testing, framework integration and CI.
+
+### Architectural literature and further reading
+
+- Martin Fowler, [Refactoring](https://martinfowler.com/books/refactoring.html), [Technical Debt](https://martinfowler.com/bliki/TechnicalDebt.html), [Code Smell](https://martinfowler.com/bliki/CodeSmell.html), and [Opportunistic Refactoring](https://martinfowler.com/bliki/OpportunisticRefactoring.html) - incremental improvement and managing the cost of change.
+- Robert Nystrom, *Game Programming Patterns*: [Data Locality](https://gameprogrammingpatterns.com/data-locality.html), [Spatial Partition](https://gameprogrammingpatterns.com/spatial-partition.html), [Dirty Flag](https://gameprogrammingpatterns.com/dirty-flag.html), and [Object Pool](https://gameprogrammingpatterns.com/object-pool.html) - further reading on performance-oriented patterns.
+- Michael Feathers, *Working Effectively with Legacy Code* (2004) - introducing test seams into existing systems.
+
+The testing procedures, examples, quality budgets, decision tables and combat laboratory are synthesized guidance for this handbook. Official Godot documentation, testing-framework references and Fowler material were consulted during drafting; not every supplementary reference was independently retrieved. No runtime or performance measurements are claimed for the illustrative code.

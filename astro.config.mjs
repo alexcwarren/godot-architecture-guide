@@ -33,6 +33,7 @@ export default defineConfig({
 					items: [
 						{ slug: 'building-games/part-08' },
 						{ slug: 'building-games/part-09' },
+						{ slug: 'building-games/part-10' },
 					],
 				},
 				{
