@@ -1,0 +1,1034 @@
+---
+title: "Appendix C - Godot Architecture Glossary"
+description: "Alphabetical reference of Godot 4 engine concepts, software architecture, gameplay simulation and engineering terminology."
+sidebar:
+  order: 3
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 2
+---
+
+Use this glossary when encountering an unfamiliar term in the handbook or in game development literature. Definitions emphasize architectural meaning, not exhaustive API documentation. Section links open the relevant chapter; the numbers identify the specific sections to consult using its table of contents.
+
+For pattern selection, see [Appendix A](/godot-architecture-guide/appendices/appendix-a/). For implementation decisions, see [Appendix B](/godot-architecture-guide/appendices/appendix-b/).
+
+## Alphabetical index
+
+[A](#a) · [B](#b) · [C](#c) · [D](#d) · [E](#e) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [L](#l) · [M](#m) · [N](#n) · [O](#o) · [P](#p) · [Q](#q) · [R](#r) · [S](#s) · [T](#t) · [U](#u) · [V](#v) · [W](#w)
+
+## A
+
+### Ability
+
+A gameplay operation an actor may attempt, such as casting a spell. Separate its authored definition, eligibility checks, execution and runtime cooldown. An ability is not necessarily a Node or a state.
+
+**Read:** [8.10](/godot-architecture-guide/building-games/part-08/).
+
+### Abstract class
+
+A base type intended to define a contract rather than be instantiated directly. Godot 4.5 introduced GDScript abstract classes and methods; earlier versions can use base methods with documented contracts and diagnostic fallbacks.
+
+**Read:** [5.5](/godot-architecture-guide/design-patterns/part-05/).
+
+### Abstract Factory
+
+A creation pattern that supplies compatible families of objects. For example, a faction factory produces matching units and equipment. Unlike Factory Method, its emphasis is on consistency across multiple product types.
+
+**Read:** [6.5](/godot-architecture-guide/design-patterns/part-06/).
+
+### Abstraction
+
+A representation that exposes relevant behavior while hiding unnecessary detail. A damage receiver abstracts how health is stored. Abstraction is useful when it reduces the knowledge required by callers, not merely when it creates another class.
+
+**Read:** [1.1](/godot-architecture-guide/foundations/part-01/).
+
+### Action executor
+
+The object that attempts to carry out a selected intention, validates current eligibility, and manages execution or failure. A decision policy may choose to attack; the executor determines whether the attack can start and finish.
+
+**Read:** [5.19](/godot-architecture-guide/design-patterns/part-05/), [8.17](/godot-architecture-guide/building-games/part-08/).
+
+### Adapter
+
+An object that translates one interface into another expected by a caller. A platform save adapter can satisfy a game-owned storage contract. Unlike a Decorator, it changes the interface rather than primarily adding behavior.
+
+**Read:** [6.10](/godot-architecture-guide/design-patterns/part-06/), [9.6](/godot-architecture-guide/building-games/part-09/).
+
+### Aggregation
+
+A whole-part relationship in which parts can exist independently of the whole. A party referencing characters is an example. Godot's node hierarchy allows reparenting and removal, but freeing a parent also frees its current children; model ownership separately from hierarchy.
+
+**Read:** [1.10](/godot-architecture-guide/foundations/part-01/), [2.2](/godot-architecture-guide/foundations/part-02/).
+
+### Aliasing
+
+Multiple references identify the same mutable object or container. Mutating a shared weapon Resource can affect several actors. Copying a reference is not equivalent to constructing an independent object.
+
+**Read:** [4.5](/godot-architecture-guide/foundations/part-04/).
+
+### Application service
+
+A capability provided across application features, such as settings or platform integration. It may be owned by Main or an Autoload; its name does not imply global access.
+
+**Read:** [9.8](/godot-architecture-guide/building-games/part-09/).
+
+### Architecture decision record (ADR)
+
+A brief record of an important design choice, its context, alternatives, trade-offs and conditions for reconsideration. Useful for decisions whose rationale would otherwise be lost.
+
+**Read:** [10.25](/godot-architecture-guide/building-games/part-10/).
+
+### Assertion
+
+A development-time check of an assumption, typically using `assert()`. GDScript assertions are ignored in release builds, so they cannot replace validation of untrusted saves or player requests.
+
+**Read:** [2.14](/godot-architecture-guide/foundations/part-02/), [10.5](/godot-architecture-guide/building-games/part-10/).
+
+### Asynchronous operation
+
+Work whose completion is not necessarily available before the initiating operation returns or suspends. GDScript `await` can suspend execution until a signal or coroutine completes; this does not automatically create a new thread.
+
+**Read:** [9.13](/godot-architecture-guide/building-games/part-09/), [10.10](/godot-architecture-guide/building-games/part-10/).
+
+### Attack window
+
+The portion of an attack during which hit detection is permitted to produce valid hits. Animation may mark its boundaries, while the gameplay executor determines eligibility and duplicate-hit rules.
+
+**Read:** [8.5](/godot-architecture-guide/building-games/part-08/), [8.6](/godot-architecture-guide/building-games/part-08/).
+
+### Authoritative state
+
+The definitive representation of a gameplay fact. Inventory owns item quantities; the HUD reads them. In this single-player handbook, authority means responsibility for truth, not necessarily network authority.
+
+**Read:** [4.8](/godot-architecture-guide/foundations/part-04/).
+
+### Autoload
+
+A script or scene configured to be instantiated at startup under the root viewport, normally accessible globally by its configured name in GDScript. It survives ordinary current-scene changes but does not enforce a strict singleton or reset itself when a campaign ends.
+
+**Read:** [3.10](/godot-architecture-guide/foundations/part-03/), [9.8](/godot-architecture-guide/building-games/part-09/).
+
+## B
+
+### Behavior tree (BT)
+
+A hierarchy of tasks that returns statuses such as success, failure and running. Selectors and sequences organize conditional activity; a reactive tree may reevaluate conditions each tick, while a memory variant can resume a running child.
+
+**Read:** [5.15](/godot-architecture-guide/design-patterns/part-05/), [5.16](/godot-architecture-guide/design-patterns/part-05/).
+
+### Blackboard
+
+A shared context used by AI tasks to exchange observations, targets or intermediate results. Its scope and writers should be explicit; it should not become a universal store of authoritative gameplay state.
+
+**Read:** [5.15](/godot-architecture-guide/design-patterns/part-05/).
+
+### Boundary
+
+A deliberate division of responsibilities and dependencies. A scene, module or session may form a boundary when it exposes a defined contract and protects its internal details.
+
+**Read:** [1.9](/godot-architecture-guide/foundations/part-01/), [2.1](/godot-architecture-guide/foundations/part-02/), [9.4](/godot-architecture-guide/building-games/part-09/).
+
+### Bridge
+
+A structural pattern separating two dimensions of variation so they can evolve independently. For example, a targeting abstraction may work with interchangeable world-query implementations.
+
+**Read:** [6.11](/godot-architecture-guide/design-patterns/part-06/).
+
+### Builder
+
+An object or procedure for assembling a complex product in stages and validating the result. Prefer ordinary constructors or exported configuration when there are few required inputs.
+
+**Read:** [6.6](/godot-architecture-guide/design-patterns/part-06/).
+
+## C
+
+### Cache
+
+A stored result retained to avoid repeated expensive work. A cached derived statistic is not a second authority; its invalidation rules must reflect changes to the source data.
+
+**Read:** [4.10](/godot-architecture-guide/foundations/part-04/), [7.11](/godot-architecture-guide/design-patterns/part-07/).
+
+### Callable
+
+Godot's value representing a callable function, method or lambda. It can be passed as a callback or connected to a signal. Check validity and captured lifetimes when retaining it.
+
+**Read:** [3.5](/godot-architecture-guide/foundations/part-03/).
+
+### Callback
+
+A function supplied to another object or engine mechanism to be invoked at an agreed time. A Callable is one Godot representation; a callback is the broader role.
+
+**Read:** [3.5](/godot-architecture-guide/foundations/part-03/).
+
+### Catalog
+
+A lookup of authored definitions by stable content identifiers. An item catalog resolves `iron_sword` to its definition; it does not own each individual sword's durability.
+
+**Read:** [4.13](/godot-architecture-guide/foundations/part-04/).
+
+### Chain of Responsibility
+
+An ordered sequence of handlers through which a request passes until handled or according to an explicit continuation policy. Unlike a modifier pipeline, it often selects a handler rather than requiring every stage to transform the value.
+
+**Read:** [5.12](/godot-architecture-guide/design-patterns/part-05/).
+
+### Cohesion
+
+How closely related the responsibilities within an object or module are. Health validation and health mutation are cohesive; combining health with menu navigation is not.
+
+**Read:** [1.7](/godot-architecture-guide/foundations/part-01/).
+
+### Command
+
+A request to perform an operation, sometimes represented as a dedicated object for queuing, history or replay. It differs from a notification because the requested operation has not necessarily succeeded.
+
+**Read:** [3.2](/godot-architecture-guide/foundations/part-03/), [5.10](/godot-architecture-guide/design-patterns/part-05/).
+
+### Component
+
+A focused capability assembled into an entity, such as health or movement. In ordinary Godot architecture it may be a Node, Resource or RefCounted object and may contain behavior. This differs from the primarily data-bearing component of an ECS.
+
+**Read:** [2.2](/godot-architecture-guide/foundations/part-02/), [2.3](/godot-architecture-guide/foundations/part-02/).
+
+### Composite
+
+A pattern allowing individual objects and groups of objects to be used through the same contract. Nested AND/OR requirements are an example. Not every composition relationship is a Composite pattern.
+
+**Read:** [6.14](/godot-architecture-guide/design-patterns/part-06/).
+
+### Composition
+
+Assembling behavior from cooperating objects rather than obtaining every capability by inheritance. In strict UML terminology composition also implies strong whole-part ownership; the handbook often uses the broader engineering meaning.
+
+**Read:** [1.5](/godot-architecture-guide/foundations/part-01/), [2.2](/godot-architecture-guide/foundations/part-02/).
+
+### Composition root
+
+The assembly location that creates objects and supplies their dependencies. Main may assemble application services, while a level or entity assembles its local components. It need not be a global container.
+
+**Read:** [2.7](/godot-architecture-guide/foundations/part-02/), [9.7](/godot-architecture-guide/building-games/part-09/).
+
+### Concurrency
+
+Multiple activities making overlapping progress, possibly on one thread. Two interleaved scene transitions can conflict even without parallel execution.
+
+**Read:** [7.20](/godot-architecture-guide/design-patterns/part-07/), [9.13](/godot-architecture-guide/building-games/part-09/).
+
+### Configuration
+
+Data describing intended characteristics or rules, such as a weapon's maximum ammunition. Often editor-authored in Resources and treated as read-only by convention, unlike current ammunition.
+
+**Read:** [1.4](/godot-architecture-guide/foundations/part-01/), [4.4](/godot-architecture-guide/foundations/part-04/).
+
+### Content validation
+
+Checking authored assets for broken references, invalid ranges, duplicate IDs or inconsistent rules. It complements runtime validation and gameplay tests.
+
+**Read:** [10.11](/godot-architecture-guide/building-games/part-10/).
+
+### Context
+
+Information supplied to a rule or operation for evaluation, such as actor, target and world facts. It should contain the information needed for the operation rather than exposing the whole application indiscriminately.
+
+**Read:** [4.3](/godot-architecture-guide/foundations/part-04/), [5.14](/godot-architecture-guide/design-patterns/part-05/).
+
+### Contract
+
+The assumptions and guarantees governing an interface: accepted inputs, results, side effects, timing and failure behavior. Matching a method signature alone does not guarantee substitutability.
+
+**Read:** [1.8](/godot-architecture-guide/foundations/part-01/), [3.7](/godot-architecture-guide/foundations/part-03/).
+
+### Coordinator
+
+An object that directs cooperation among related capabilities or systems. A player root can coordinate health and movement; a quest workflow may coordinate inventory and quest state. It should not absorb their internal rules unnecessarily.
+
+**Read:** [2.6](/godot-architecture-guide/foundations/part-02/), [8.2](/godot-architecture-guide/building-games/part-08/).
+
+### Coupling
+
+The degree and nature of dependence between pieces of software. Structural, contractual, temporal and semantic dependencies can exist even when objects have no direct references.
+
+**Read:** [1.7](/godot-architecture-guide/foundations/part-01/), [3.1](/godot-architecture-guide/foundations/part-03/).
+
+## D
+
+### Data locality
+
+Organizing frequently accessed data so processing can exploit memory access patterns efficiently. Packed arrays or batch processing may help, but actual gains require measurement.
+
+**Read:** [7.13](/godot-architecture-guide/design-patterns/part-07/).
+
+### Data-driven design
+
+Representing gameplay variation through authored data or configurable policies rather than hardcoding each variant in a controller. New content should still be constrained by explicit supported rules.
+
+**Read:** [4.3](/godot-architecture-guide/foundations/part-04/), [8.13](/godot-architecture-guide/building-games/part-08/).
+
+### Data-oriented design
+
+Designing storage and processing around workload and access patterns. It does not require ECS or abandoning all object-oriented architecture.
+
+**Read:** [7.13](/godot-architecture-guide/design-patterns/part-07/).
+
+### Decorator
+
+A wrapper that preserves a contract while adding behavior before, after or around another implementation. A damage calculator wrapped with a bonus is an example.
+
+**Read:** [6.13](/godot-architecture-guide/design-patterns/part-06/).
+
+### Deferred execution
+
+Scheduling work to run later instead of immediately, for example through `call_deferred()` or `CONNECT_DEFERRED`. It is not a guarantee of a new frame, a new thread or a transactional boundary.
+
+**Read:** [3.13](/godot-architecture-guide/foundations/part-03/), [3.15](/godot-architecture-guide/foundations/part-03/).
+
+### Dependency
+
+Something an object requires to fulfill its responsibility, including a reference, contract, service, timing guarantee or data assumption. Dependencies need not be eliminated; they need to be understood.
+
+**Read:** [3.1](/godot-architecture-guide/foundations/part-03/).
+
+### Dependency injection (DI)
+
+Supplying a required dependency from outside an object, through construction, configuration, an exported reference or a method parameter. DI controls acquisition; it does not necessarily invert dependency direction.
+
+**Read:** [2.7](/godot-architecture-guide/foundations/part-02/), [3.6](/godot-architecture-guide/foundations/part-03/).
+
+### Dependency inversion (DIP)
+
+Organizing dependencies so high-level policy depends on suitable abstractions instead of low-level implementation details. A game-owned save contract implemented by a file adapter is an example.
+
+**Read:** [1.8](/godot-architecture-guide/foundations/part-01/), [3.7](/godot-architecture-guide/foundations/part-03/), [9.6](/godot-architecture-guide/building-games/part-09/).
+
+### Derived data
+
+Information computed from other authoritative values, such as total armor from equipment and buffs. It can be recalculated or cached but must remain consistent with its inputs.
+
+**Read:** [4.10](/godot-architecture-guide/foundations/part-04/).
+
+### Determinism
+
+Given the same initial state and relevant inputs, a system produces the same evolution under specified conditions. A fixed timestep and seeded RNG help but do not guarantee cross-platform deterministic physics.
+
+**Read:** [4.17](/godot-architecture-guide/foundations/part-04/), [7.19](/godot-architecture-guide/design-patterns/part-07/), [10.15](/godot-architecture-guide/building-games/part-10/).
+
+### Dirty Flag
+
+A marker indicating a cached result is invalid and needs recomputation. Useful when reads are frequent but input changes are relatively rare.
+
+**Read:** [4.10](/godot-architecture-guide/foundations/part-04/), [7.11](/godot-architecture-guide/design-patterns/part-07/).
+
+### Domain logic
+
+Rules and concepts specific to the game, such as legal card plays or inventory capacity. Domain logic may use Godot types without being coupled to a particular scene or UI.
+
+**Read:** [9.5](/godot-architecture-guide/building-games/part-09/).
+
+### Double Buffer
+
+Separate current and next-state representations so multiple updates can evaluate a consistent prior state before committing changes. Not the same as rendering swap-chain buffering in every context.
+
+**Read:** [7.6](/godot-architecture-guide/design-patterns/part-07/).
+
+## E
+
+### Effect
+
+A rule or operation that produces a gameplay consequence, such as setting a flag, healing or applying poison. Distinguish a reusable effect definition from its application and any ongoing runtime instance.
+
+**Read:** [5.14](/godot-architecture-guide/design-patterns/part-05/), [7.16](/godot-architecture-guide/design-patterns/part-07/).
+
+### Encapsulation
+
+Protecting an object's implementation and state behind a deliberate interface. An underscore prefix is a GDScript convention, not enforced private access.
+
+**Read:** [1.6](/godot-architecture-guide/foundations/part-01/), [2.1](/godot-architecture-guide/foundations/part-02/).
+
+### Entity
+
+An identifiable gameplay participant such as a character or projectile. It may be a scene instance, ordinary object or logical ID; it is not inherently a particular Godot type.
+
+**Read:** [2.2](/godot-architecture-guide/foundations/part-02/), [7.14](/godot-architecture-guide/design-patterns/part-07/).
+
+### Entity Component System (ECS)
+
+An architecture associating logical entities with component data and processing that data through systems. Ordinary child-Node composition is not automatically ECS.
+
+**Read:** [2.2](/godot-architecture-guide/foundations/part-02/), [7.14](/godot-architecture-guide/design-patterns/part-07/).
+
+### Event
+
+A representation of something that occurred, such as `door_unlocked`. An event may be carried by a signal, message object or queue. Naming a request as an event can obscure responsibility for fulfilling it.
+
+**Read:** [3.2](/godot-architecture-guide/foundations/part-03/), [3.12](/godot-architecture-guide/foundations/part-03/).
+
+### Event Bus
+
+A shared publication mechanism connecting producers and subscribers without direct knowledge of each other. Scope it to a meaningful lifetime; it does not eliminate semantic dependencies.
+
+**Read:** [3.12](/godot-architecture-guide/foundations/part-03/).
+
+### Event Queue
+
+A collection of pending events for processing at a defined later time or phase. It needs an explicit ordering, ownership and policy for events added during draining.
+
+**Read:** [3.13](/godot-architecture-guide/foundations/part-03/), [7.18](/godot-architecture-guide/design-patterns/part-07/).
+
+## F
+
+### Facade
+
+A simplified public interface to a subsystem. A player may expose `take_damage()` without revealing its child layout. Unlike a Mediator, the primary intent is simplifying access.
+
+**Read:** [2.1](/godot-architecture-guide/foundations/part-02/), [6.12](/godot-architecture-guide/design-patterns/part-06/).
+
+### Factory Method
+
+A creation pattern in which a creation contract lets subclasses or alternative implementations determine the product. A plain helper that centralizes construction is usually a Simple Factory instead.
+
+**Read:** [6.4](/godot-architecture-guide/design-patterns/part-06/).
+
+### Feature-oriented organization
+
+Grouping files by gameplay capability, keeping related scripts, scenes and assets together instead of separating every file by extension.
+
+**Read:** [2.15](/godot-architecture-guide/foundations/part-02/), [9.3](/godot-architecture-guide/building-games/part-09/).
+
+### Finite state machine (FSM)
+
+A model with a finite set of states and legal transitions. An enum and a match statement may suffice; the State pattern is one implementation technique, not a requirement.
+
+**Read:** [5.3](/godot-architecture-guide/design-patterns/part-05/), [5.4](/godot-architecture-guide/design-patterns/part-05/).
+
+### Fixed timestep
+
+A simulation step of a configured duration, independent of the rendered frame rate. Godot's physics callbacks are intended for fixed-rate updates; multiple physics ticks may occur between rendered frames.
+
+**Read:** [7.2](/godot-architecture-guide/design-patterns/part-07/).
+
+### Flyweight
+
+Sharing intrinsic information among many instances while maintaining instance-specific state separately. Shared read-only-by-convention item definitions are a typical Godot application.
+
+**Read:** [4.6](/godot-architecture-guide/foundations/part-04/), [6.16](/godot-architecture-guide/design-patterns/part-06/).
+
+### Frame budget
+
+The time available to produce a frame at a target rate. At 60 FPS the nominal interval is about 16.67 ms; actual CPU and GPU budgets depend on scheduling and platform.
+
+**Read:** [10.16](/godot-architecture-guide/building-games/part-10/).
+
+## G
+
+### Game loop
+
+The recurring progression of input, simulation and presentation. Godot owns its engine loop; gameplay code participates through callbacks or explicitly managed simulation steps.
+
+**Read:** [7.2](/godot-architecture-guide/design-patterns/part-07/).
+
+### Game session
+
+The lifetime of one active playthrough or match. It may survive world changes while being replaced on new game or load. It is not synonymous with the application lifetime.
+
+**Read:** [4.11](/godot-architecture-guide/foundations/part-04/), [9.9](/godot-architecture-guide/building-games/part-09/).
+
+### God Object
+
+An object accumulating unrelated responsibilities, state and dependencies. A large coordinator is not automatically a God Object; the issue is the concentration of unrelated reasons to change.
+
+**Read:** [2.6](/godot-architecture-guide/foundations/part-02/), [10.22](/godot-architecture-guide/building-games/part-10/).
+
+### Group
+
+A Godot mechanism for tagging nodes and discovering or invoking members through SceneTree. Groups are useful for dynamic membership, not a substitute for every explicit dependency.
+
+**Read:** [2.8](/godot-architecture-guide/foundations/part-02/), [3.9](/godot-architecture-guide/foundations/part-03/).
+
+## H
+
+### Headless execution
+
+Running Godot without a normal graphical display, useful for automated logic tests and CI. Headless success does not validate visual quality or all platform-specific rendering behavior.
+
+**Read:** [10.5](/godot-architecture-guide/building-games/part-10/), [10.12](/godot-architecture-guide/building-games/part-10/).
+
+### Hierarchical FSM
+
+A state machine arranging states in parent-child relationships to share behavior or transitions. For example, grounded movement can contain idle and walk substates.
+
+**Read:** [5.7](/godot-architecture-guide/design-patterns/part-05/).
+
+### Hitbox
+
+A region representing an attack's potential contact. Often implemented with Area2D or Area3D. Detection does not by itself establish valid damage.
+
+**Read:** [8.5](/godot-architecture-guide/building-games/part-08/).
+
+### Hurtbox
+
+A region representing a target's susceptibility to an attack. It may forward a hit request to a health or combat interface without owning health.
+
+**Read:** [8.5](/godot-architecture-guide/building-games/part-08/).
+
+## I
+
+### Idempotency
+
+A property whereby repeating an operation under its defined conditions does not produce additional intended state changes. Recording a defeat ID can prevent a reward being granted twice; merely returning the same result is insufficient.
+
+**Read:** [3.18](/godot-architecture-guide/foundations/part-03/), [8.21](/godot-architecture-guide/building-games/part-08/).
+
+### Inheritance
+
+Deriving a class from a base class to specialize behavior or share a contract. Scene inheritance is a distinct editor mechanism for deriving scene structures and overrides.
+
+**Read:** [1.5](/godot-architecture-guide/foundations/part-01/), [2.12](/godot-architecture-guide/foundations/part-02/).
+
+### Initialization
+
+Establishing valid initial state and dependencies. Construction, tree entry, local readiness and cross-component integration may occur at different times.
+
+**Read:** [2.10](/godot-architecture-guide/foundations/part-02/), [6.2](/godot-architecture-guide/design-patterns/part-06/).
+
+### Instance
+
+An individual runtime object constructed from a class, scene or definition. Two instances can share configuration without sharing current health or ammunition.
+
+**Read:** [4.4](/godot-architecture-guide/foundations/part-04/), [6.7](/godot-architecture-guide/design-patterns/part-06/).
+
+### Integration test
+
+A test of cooperation between real subsystems, such as inventory and door state during unlocking. It checks contracts that isolated tests cannot establish.
+
+**Read:** [10.4](/godot-architecture-guide/building-games/part-10/), [10.9](/godot-architecture-guide/building-games/part-10/).
+
+### Intent
+
+A desired action expressed independently of its execution, such as movement direction or an attempt to interact. Intent is not proof of eligibility or success.
+
+**Read:** [5.19](/godot-architecture-guide/design-patterns/part-05/), [8.3](/godot-architecture-guide/building-games/part-08/).
+
+### Interface
+
+A public contract by which callers interact with an object. In GDScript it may be expressed by a typed base class, abstract methods, duck typing or documented methods and signals.
+
+**Read:** [1.8](/godot-architecture-guide/foundations/part-01/), [3.7](/godot-architecture-guide/foundations/part-03/).
+
+### Interpolation
+
+Estimating a presentation value between known simulation samples, often to render smooth motion between physics ticks. Interpolated transforms should not silently become authoritative simulation state.
+
+**Read:** [7.7](/godot-architecture-guide/design-patterns/part-07/).
+
+### Invariant
+
+A condition that must hold at defined valid boundaries, such as nonnegative inventory quantities or health within its bounds. Mutations should preserve it before exposing state to observers.
+
+**Read:** [1.6](/godot-architecture-guide/foundations/part-01/), [4.8](/godot-architecture-guide/foundations/part-04/), [10.8](/godot-architecture-guide/building-games/part-10/).
+
+## L
+
+### Layer
+
+A grouping of responsibilities, such as presentation, application, domain or infrastructure. Layers describe dependency and responsibility boundaries rather than mandatory folder names.
+
+**Read:** [9.5](/godot-architecture-guide/building-games/part-09/).
+
+### Lifecycle
+
+The stages through which an object or application passes, including creation, activation, removal and disposal. Lifetime describes how long it exists; lifecycle describes those stages.
+
+**Read:** [2.10](/godot-architecture-guide/foundations/part-02/), [9.21](/godot-architecture-guide/building-games/part-09/).
+
+### Lifetime
+
+The period during which an object or state must exist: operation, entity, level, session or application. Select the smallest scope satisfying the requirement.
+
+**Read:** [1.9](/godot-architecture-guide/foundations/part-01/), [4.11](/godot-architecture-guide/foundations/part-04/).
+
+## M
+
+### Mediator
+
+A coordinator that manages cooperation between peers, reducing their need to know each other's implementation. Unlike a Facade, its primary purpose is orchestration rather than a simplified external interface.
+
+**Read:** [2.6](/godot-architecture-guide/foundations/part-02/), [3.8](/godot-architecture-guide/foundations/part-03/).
+
+### Migration
+
+Transforming stored data from one supported schema version to another. Validate the migrated result before replacing active state.
+
+**Read:** [4.15](/godot-architecture-guide/foundations/part-04/), [9.17](/godot-architecture-guide/building-games/part-09/).
+
+### Model
+
+A representation of domain data and rules, such as an inventory or encounter. It may be a RefCounted object, Resource or Node; the role does not dictate a base class.
+
+**Read:** [2.4](/godot-architecture-guide/foundations/part-02/), [8.2](/godot-architecture-guide/building-games/part-08/).
+
+### Modifier pipeline
+
+An explicitly ordered set of transformations used to calculate a result, such as base damage plus flat modifiers then multipliers and clamps. Ordering and stacking are gameplay rules.
+
+**Read:** [7.17](/godot-architecture-guide/design-patterns/part-07/), [8.8](/godot-architecture-guide/building-games/part-08/).
+
+### Module
+
+A cohesive feature or subsystem with a defined public boundary. Godot directories alone do not enforce module dependency rules.
+
+**Read:** [9.4](/godot-architecture-guide/building-games/part-09/).
+
+### MultiMesh
+
+A Godot Resource for efficiently rendering many instances of a mesh together. It does not supply independent AI, physics bodies or gameplay identity.
+
+**Read:** [7.21](/godot-architecture-guide/design-patterns/part-07/), [10.19](/godot-architecture-guide/building-games/part-10/).
+
+### Mutation
+
+A change to existing state. Prefer controlled operations that validate input and preserve invariants over arbitrary external field writes.
+
+**Read:** [4.8](/godot-architecture-guide/foundations/part-04/).
+
+## N
+
+### Node
+
+A Godot Object designed to participate in scene hierarchies and engine lifecycle. It is not reference counted; freeing a node also frees its current children. A Node need not always be inside SceneTree.
+
+**Read:** [1.3](/godot-architecture-guide/foundations/part-01/), [2.4](/godot-architecture-guide/foundations/part-02/).
+
+### NodePath
+
+A path value identifying a node or property relative to a context or root. It can change with hierarchy structure and is not normally a persistent gameplay identity.
+
+**Read:** [2.8](/godot-architecture-guide/foundations/part-02/), [4.12](/godot-architecture-guide/foundations/part-04/).
+
+### Notification
+
+An announcement of an occurrence or state change to interested parties. In this architectural sense it differs from Godot's engine-level `_notification()` callback, which is a specific lifecycle/message mechanism.
+
+**Read:** [3.2](/godot-architecture-guide/foundations/part-03/), [3.4](/godot-architecture-guide/foundations/part-03/).
+
+## O
+
+### Object
+
+The base class for Godot engine objects, providing facilities such as methods, properties and signals. Ordinary Object instances do not have automatic reference-counted lifetime unless their class derives from RefCounted.
+
+**Read:** [1.3](/godot-architecture-guide/foundations/part-01/).
+
+### Object Pool
+
+A managed collection of reusable instances intended to reduce measured creation and destruction costs. Returning an instance requires a defined reset, deactivation and ownership policy.
+
+**Read:** [6.9](/godot-architecture-guide/design-patterns/part-06/).
+
+### Observer
+
+A pattern in which interested receivers subscribe to notifications from a source. Godot signals provide native support; the source need not know its subscribers individually.
+
+**Read:** [3.4](/godot-architecture-guide/foundations/part-03/).
+
+### Orchestration
+
+Explicit coordination of the order and outcome of multiple operations. A transaction coordinator can validate a key and door before committing changes, rather than relying on unrelated signal handlers.
+
+**Read:** [2.11](/godot-architecture-guide/foundations/part-02/), [9.19](/godot-architecture-guide/building-games/part-09/).
+
+### Owner (Node.owner)
+
+A Godot property specifying an ancestor that owns a node for scene persistence and related editor behavior. It is distinct from `get_parent()` and from authority over gameplay state.
+
+**Read:** [1.10](/godot-architecture-guide/foundations/part-01/), [2.8](/godot-architecture-guide/foundations/part-02/).
+
+## P
+
+### PackedScene
+
+A Resource containing a serialized scene representation that can be instantiated into a node hierarchy. It is a reusable template, not a live scene instance.
+
+**Read:** [1.2](/godot-architecture-guide/foundations/part-01/), [6.2](/godot-architecture-guide/design-patterns/part-06/).
+
+### Parallelism
+
+Actual simultaneous execution of work, usually across threads or processors. It is distinct from concurrency and requires attention to data sharing and engine thread-safety restrictions.
+
+**Read:** [7.20](/godot-architecture-guide/design-patterns/part-07/).
+
+### Persistent identity
+
+A stable game-defined identifier that survives instance recreation or save/load. A character ID should not rely on an engine object instance ID or a mutable scene path.
+
+**Read:** [4.12](/godot-architecture-guide/foundations/part-04/).
+
+### Physics tick
+
+One iteration of fixed-rate physics processing. Gameplay movement using physics bodies generally belongs in this context rather than in variable-rate rendering updates.
+
+**Read:** [7.2](/godot-architecture-guide/design-patterns/part-07/), [2.11](/godot-architecture-guide/foundations/part-02/).
+
+### Policy
+
+A rule for making a decision or resolving variation, such as a targeting algorithm or movement priority. A policy may be a function or Strategy object; it need not hold authoritative state.
+
+**Read:** [5.9](/godot-architecture-guide/design-patterns/part-05/), [8.2](/godot-architecture-guide/building-games/part-08/).
+
+### Polymorphism
+
+Using different implementations through a common contract. A requirement evaluator can call `is_met()` on distinct requirement types without knowing their specific logic.
+
+**Read:** [1.5](/godot-architecture-guide/foundations/part-01/), [3.7](/godot-architecture-guide/foundations/part-03/).
+
+### Port
+
+An application-facing contract for communicating across a boundary, such as storing a save. An adapter implements or translates that contract for a concrete external mechanism.
+
+**Read:** [9.6](/godot-architecture-guide/building-games/part-09/).
+
+### Presentation
+
+Visual, audio and interface representation of gameplay. It reads authoritative state and forwards intent; it should not silently become the owner of gameplay rules.
+
+**Read:** [8.19](/godot-architecture-guide/building-games/part-08/), [9.5](/godot-architecture-guide/building-games/part-09/).
+
+### Profiler
+
+A diagnostic tool measuring where runtime costs occur. Godot's script/physics profiler and visual profiler expose different parts of the workload; measurements must use representative conditions.
+
+**Read:** [10.17](/godot-architecture-guide/building-games/part-10/).
+
+### Prototype
+
+A creation pattern using an existing object or template as a basis for a new instance. PackedScene instantiation and explicit cloning are Godot-oriented approaches. Also means an exploratory game build in a different context.
+
+**Read:** [4.7](/godot-architecture-guide/foundations/part-04/), [6.7](/godot-architecture-guide/design-patterns/part-06/).
+
+### Proxy
+
+A stand-in that controls access to another object, for example to enforce access rules or defer creation. Unlike an Adapter it generally preserves the expected interface.
+
+**Read:** [6.15](/godot-architecture-guide/design-patterns/part-06/).
+
+## Q
+
+### Query
+
+A request for information, generally without gameplay-visible state mutation. A cache may update internally while answering a query, but callers should not accidentally trigger gameplay consequences.
+
+**Read:** [3.2](/godot-architecture-guide/foundations/part-03/), [4.9](/godot-architecture-guide/foundations/part-04/).
+
+## R
+
+### Reactive UI
+
+Presentation that updates in response to model changes. A newly bound view must also read initial state rather than rely solely on future signals.
+
+**Read:** [4.9](/godot-architecture-guide/foundations/part-04/), [8.19](/godot-architecture-guide/building-games/part-08/).
+
+### Reentrancy
+
+An operation is entered again before an earlier invocation finishes, potentially through a synchronous signal callback. Establish valid state before notifying observers and decide whether nested mutations are permitted.
+
+**Read:** [3.15](/godot-architecture-guide/foundations/part-03/), [8.21](/godot-architecture-guide/building-games/part-08/).
+
+### Refactoring
+
+Changing internal structure while preserving observable behavior. Adding mechanics or changing damage rules is feature development, even if performed alongside refactoring.
+
+**Read:** [10.22](/godot-architecture-guide/building-games/part-10/).
+
+### RefCounted
+
+A Godot base class whose instances are automatically released when no counted references remain. Circular strong references can prevent cleanup. It is often useful for runtime logic that needs no scene tree.
+
+**Read:** [1.3](/godot-architecture-guide/foundations/part-01/), [2.4](/godot-architecture-guide/foundations/part-02/).
+
+### Registry
+
+A maintained lookup of available objects or definitions, usually keyed by identity or role. Runtime registries need explicit registration, removal and stale-reference policies.
+
+**Read:** [3.9](/godot-architecture-guide/foundations/part-03/), [4.13](/godot-architecture-guide/foundations/part-04/).
+
+### Regression test
+
+A test that detects the return of a previously fixed defect or violation of an established contract. It provides confidence when modifying implementation details.
+
+**Read:** [10.4](/godot-architecture-guide/building-games/part-10/), [10.22](/godot-architecture-guide/building-games/part-10/).
+
+### Replay
+
+Recreating gameplay progression from recorded inputs, commands, events or snapshots. Input-based replay requires stronger reproducibility assumptions than replaying recorded state.
+
+**Read:** [7.19](/godot-architecture-guide/design-patterns/part-07/), [10.15](/godot-architecture-guide/building-games/part-10/).
+
+### Repository (data access)
+
+An abstraction that reads and writes persisted game data or exposes saved objects. Here it means a storage boundary, not a Git source-code repository.
+
+**Read:** [9.18](/godot-architecture-guide/building-games/part-09/).
+
+### Reproducibility
+
+The ability to recreate an observed condition or outcome with sufficient recorded context. Unlike strict determinism, it can be limited to a particular version, platform or debugging procedure.
+
+**Read:** [4.17](/godot-architecture-guide/foundations/part-04/), [10.15](/godot-architecture-guide/building-games/part-10/).
+
+### Requirement
+
+A rule determining whether an operation is eligible given context. A key requirement should query possession; consuming the key belongs to execution, not eligibility evaluation.
+
+**Read:** [5.14](/godot-architecture-guide/design-patterns/part-05/), [8.13](/godot-architecture-guide/building-games/part-08/).
+
+### Resource
+
+A serializable RefCounted Godot object commonly used for assets, editor-authored data and configurable behavior. Resources loaded from the same path may be shared; Resources are not inherently immutable.
+
+**Read:** [1.3](/godot-architecture-guide/foundations/part-01/), [4.2](/godot-architecture-guide/foundations/part-04/).
+
+### Resource UID
+
+An engine-managed identifier for a resource asset, useful for resolving asset references across supported path changes. It is not the identity of an individual runtime item or NPC.
+
+**Read:** [4.12](/godot-architecture-guide/foundations/part-04/).
+
+### Runtime state
+
+Mutable information describing the current condition of a particular game instance, such as current ammunition or quest progress. It has its own lifetime and authority.
+
+**Read:** [1.4](/godot-architecture-guide/foundations/part-01/), [4.4](/godot-architecture-guide/foundations/part-04/).
+
+## S
+
+### Scene
+
+A reusable node hierarchy or a live instance of that hierarchy, depending on context. Specify scene definition (`PackedScene`) versus scene instance when the distinction matters.
+
+**Read:** [2.1](/godot-architecture-guide/foundations/part-02/), [6.2](/godot-architecture-guide/design-patterns/part-06/).
+
+### Scene-unique name
+
+A node name marked unique within the applicable scene ownership scope, accessed with `%Name`. It is neither globally unique nor a persistent gameplay ID.
+
+**Read:** [2.8](/godot-architecture-guide/foundations/part-02/).
+
+### SceneTree
+
+Godot's active hierarchy manager, providing tree lifecycle, processing, groups and scene replacement. It is not identical to the current scene; Autoloads and other branches may exist alongside it.
+
+**Read:** [2.10](/godot-architecture-guide/foundations/part-02/), [9.11](/godot-architecture-guide/building-games/part-09/).
+
+### Serialization
+
+Converting state to a representation that can be stored or transmitted and reconstructed later. A save schema should be explicit rather than assuming arbitrary live object graphs can be restored safely.
+
+**Read:** [4.14](/godot-architecture-guide/foundations/part-04/), [9.17](/godot-architecture-guide/building-games/part-09/).
+
+### Service Locator
+
+A registry or access point through which callers retrieve services themselves. Unlike DI, acquisition occurs inside the dependent object, potentially hiding its requirements.
+
+**Read:** [3.11](/godot-architecture-guide/foundations/part-03/).
+
+### Signal
+
+Godot's native subscription and notification mechanism. Connected handlers normally execute synchronously unless deferred; a signal is not automatically a queue or a history of past events.
+
+**Read:** [3.4](/godot-architecture-guide/foundations/part-03/), [3.14](/godot-architecture-guide/foundations/part-03/).
+
+### Simulation
+
+The evolution of gameplay state according to rules over steps, turns or elapsed time. Presentation may run at a different rate without changing those rules.
+
+**Read:** [7.1](/godot-architecture-guide/design-patterns/part-07/).
+
+### Simulation LOD
+
+Reducing simulation fidelity or update frequency for less relevant entities. Unlike rendering LOD, it changes the amount of gameplay computation and may alter outcomes unless carefully designed.
+
+**Read:** [7.12](/godot-architecture-guide/design-patterns/part-07/).
+
+### Singleton
+
+A pattern that restricts a class to one instance and provides access to it. Godot Autoload provides startup instantiation and convenient access but does not prevent additional instances.
+
+**Read:** [3.10](/godot-architecture-guide/foundations/part-03/), [6.8](/godot-architecture-guide/design-patterns/part-06/).
+
+### Snapshot
+
+A captured representation of state at a particular logical moment. A snapshot must define whether nested data is independent or shared; a reference to live mutable state is not an independent snapshot.
+
+**Read:** [4.9](/godot-architecture-guide/foundations/part-04/), [4.15](/godot-architecture-guide/foundations/part-04/).
+
+### SOLID
+
+Five object-oriented design principles: single responsibility, open/closed, Liskov substitution, interface segregation and dependency inversion. Treat them as design heuristics, not a requirement to introduce interfaces everywhere.
+
+**Read:** [1.8](/godot-architecture-guide/foundations/part-01/).
+
+### Spatial Partition
+
+Organizing objects by location to narrow candidate searches, for example using a uniform grid. Candidate retrieval may still require precise distance filtering.
+
+**Read:** [7.8](/godot-architecture-guide/design-patterns/part-07/), [7.9](/godot-architecture-guide/design-patterns/part-07/).
+
+### State
+
+The information describing a system at a given moment; also a named behavioral mode in an FSM. The State pattern encapsulates mode-specific behavior. These meanings are related but distinct.
+
+**Read:** [4.8](/godot-architecture-guide/foundations/part-04/), [5.5](/godot-architecture-guide/design-patterns/part-05/).
+
+### State owner
+
+The object or subsystem authorized to maintain a particular fact and enforce its mutation rules. It need not be the scene-tree parent or the only reader.
+
+**Read:** [1.6](/godot-architecture-guide/foundations/part-01/), [4.8](/godot-architecture-guide/foundations/part-04/).
+
+### Strategy
+
+An interchangeable algorithm or policy behind a stable contract. Unlike State, the selected policy need not represent a lifecycle mode with legal transitions.
+
+**Read:** [5.9](/godot-architecture-guide/design-patterns/part-05/).
+
+### Structural change
+
+Adding, removing or reorganizing entities or components during simulation. Queueing structural changes until a defined phase can avoid invalidating iteration and inconsistent processing.
+
+**Read:** [7.5](/godot-architecture-guide/design-patterns/part-07/).
+
+### System
+
+A cooperating set of responsibilities implementing a gameplay capability. In ECS specifically, a system processes matching component data. The broader term does not require ECS.
+
+**Read:** [2.2](/godot-architecture-guide/foundations/part-02/), [8.1](/godot-architecture-guide/building-games/part-08/).
+
+## T
+
+### Technical debt
+
+Future cost arising from a design or implementation choice that makes later change harder. Not every imperfect implementation is debt worth repaying immediately.
+
+**Read:** [10.22](/godot-architecture-guide/building-games/part-10/).
+
+### Template Method
+
+A base implementation defines a workflow and delegates selected steps to subclasses. Unlike Strategy, variation is commonly supplied through inheritance rather than a separately composed policy.
+
+**Read:** [5.13](/godot-architecture-guide/design-patterns/part-05/).
+
+### Temporal coupling
+
+Dependence on when something happens, such as a health bar requiring initialized health or a handler expecting another observer to run first.
+
+**Read:** [3.1](/godot-architecture-guide/foundations/part-03/), [3.15](/godot-architecture-guide/foundations/part-03/).
+
+### Test double
+
+A substitute dependency used for a test, such as a fake in-memory save store or stubbed random source. It isolates a behavior or failure condition without requiring real infrastructure.
+
+**Read:** [10.7](/godot-architecture-guide/building-games/part-10/).
+
+### Time slicing
+
+Distributing work across multiple frames or simulation ticks to bound per-frame cost. It trades completion latency and possibly stale information for smoother workload distribution.
+
+**Read:** [7.12](/godot-architecture-guide/design-patterns/part-07/).
+
+### Transaction boundary
+
+The scope over which related state changes must be treated as a coherent gameplay operation. Validate before committing and notify afterward; ordinary GDScript method calls do not provide automatic rollback or database-style atomicity.
+
+**Read:** [8.21](/godot-architecture-guide/building-games/part-08/), [9.19](/godot-architecture-guide/building-games/part-09/).
+
+### Transition
+
+A change from one valid mode, scene or application state to another. Define legal origins, destination, interruption and completion rules.
+
+**Read:** [5.3](/godot-architecture-guide/design-patterns/part-05/), [9.13](/godot-architecture-guide/building-games/part-09/).
+
+## U
+
+### Unit test
+
+A focused automated check of one behavior or small unit, generally with minimal dependencies. It complements integration, scene and playtesting rather than replacing them.
+
+**Read:** [10.4](/godot-architecture-guide/building-games/part-10/), [10.5](/godot-architecture-guide/building-games/part-10/).
+
+### Update Method
+
+A pattern giving each object or subsystem a repeated update operation. Godot's `_process()` and `_physics_process()` are native entry points; explicit coordinators can invoke updates when ordering matters.
+
+**Read:** [7.4](/godot-architecture-guide/design-patterns/part-07/).
+
+### Utility AI
+
+A decision architecture that scores eligible candidate actions and selects according to a defined policy. Scoring does not execute actions; hysteresis or commitment can prevent excessive switching.
+
+**Read:** [5.17](/godot-architecture-guide/design-patterns/part-05/), [5.18](/godot-architecture-guide/design-patterns/part-05/).
+
+## V
+
+### Validation
+
+Checking data, dependencies or requests against required conditions before use. Unlike an assertion, runtime validation must handle expected invalid inputs in release builds.
+
+**Read:** [2.14](/godot-architecture-guide/foundations/part-02/), [4.16](/godot-architecture-guide/foundations/part-04/).
+
+### View
+
+A presentation object representing model state, such as an NPC sprite or inventory panel. Multiple views can represent one model without becoming independent state authorities.
+
+**Read:** [7.15](/godot-architecture-guide/design-patterns/part-07/), [8.19](/godot-architecture-guide/building-games/part-08/).
+
+## W
+
+### Weak reference
+
+A reference that does not keep a reference-counted target alive. Godot's `weakref()` can help break strong reference cycles; callers must handle a missing target.
+
+**Read:** [3.16](/godot-architecture-guide/foundations/part-03/), [10.20](/godot-architecture-guide/building-games/part-10/).
+
+### World state
+
+Authoritative facts about the game world, including unloaded locations or persistent entities. It is distinct from the currently instantiated world scene.
+
+**Read:** [4.11](/godot-architecture-guide/foundations/part-04/), [9.10](/godot-architecture-guide/building-games/part-09/).
+
+## Frequently confused terms
+
+| Terms | Distinction |
+| --- | --- |
+| Component / entity / system | Capability, participant identity, processing or feature responsibility. |
+| Composition / aggregation / inheritance | Assembly, independent whole-part relationship, specialization. Composition is used broadly in this handbook. |
+| Parent / Node.owner / state owner | Tree hierarchy and child cleanup, scene persistence, gameplay authority. |
+| Dependency injection / dependency inversion | How a dependency is obtained versus the direction of dependency on contracts. |
+| Command / query / event | Request an action, retrieve information, report an occurrence. |
+| Signal / event queue | Notification mechanism versus storage and scheduled processing. |
+| Resource / runtime instance | Engine object type versus individual live object; a Resource can itself be a runtime instance. |
+| Autoload / Singleton | Startup and global availability versus enforced uniqueness. |
+| State / State pattern / FSM | Current information or mode, encapsulated mode behavior, model of legal transitions. |
+| Strategy / Utility AI | Interchangeable algorithm versus a particular decision approach based on scores. |
+| Concurrency / parallelism | Overlapping progress versus simultaneous execution. |
+| Determinism / reproducibility | Same evolution under stated conditions versus ability to recreate an observation. |
+| Definition ID / entity ID / Resource UID | Content identity, individual gameplay identity, engine asset identity. |
+| Cache / snapshot | Reusable derived result versus captured representation at a logical moment. |
+| Refactoring / rewriting | Behavior-preserving structural change versus replacement that may change behavior. |
+
+## Sources and conventions
+
+Definitions are synthesized from the handbook and the following references. Terms such as coordinator, action executor and authoritative state describe architectural roles, not mandatory Godot classes. Consult the documentation version matching your installed Godot release for exact API behavior.
+
+- [Godot - Best practices](https://docs.godotengine.org/en/stable/tutorials/best_practices/index.html)
+- [Godot - Scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html)
+- [Godot - Autoloads versus regular nodes](https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html)
+- [Godot - Node](https://docs.godotengine.org/en/stable/classes/class_node.html)
+- [Godot - SceneTree](https://docs.godotengine.org/en/stable/classes/class_scenetree.html)
+- [Godot - Resource](https://docs.godotengine.org/en/stable/classes/class_resource.html)
+- [Godot - RefCounted](https://docs.godotengine.org/en/stable/classes/class_refcounted.html)
+- [Godot - Object](https://docs.godotengine.org/en/stable/classes/class_object.html)
+- [Godot - Callable](https://docs.godotengine.org/en/stable/classes/class_callable.html)
+- [Godot - GDScript basics](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_basics.html)
+- [Robert Nystrom - Game Programming Patterns](https://gameprogrammingpatterns.com/)
+- [Martin Fowler - Dependency Injection](https://martinfowler.com/articles/injection.html)
+- [Martin Fowler - Refactoring](https://martinfowler.com/books/refactoring.html)
+- Gamma, Helm, Johnson and Vlissides - *Design Patterns: Elements of Reusable Object-Oriented Software* (1994).

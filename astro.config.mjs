@@ -41,6 +41,7 @@ export default defineConfig({
 					items: [
 						{ slug: 'appendices/appendix-a' },
 						{ slug: 'appendices/appendix-b' },
+						{ slug: 'appendices/appendix-c' },
 					],
 				},
 				{
