@@ -1,5 +1,5 @@
 ---
-title: "Part 1 — Thinking Architecturally in Godot"
+title: "Part 1 - Thinking Architecturally in Godot"
 description: "Foundations of maintainable Godot 4 game architecture: scenes, objects, composition, state ownership, dependencies, and lifetimes."
 sidebar:
   order: 1
@@ -8,7 +8,7 @@ tableOfContents:
   maxHeadingLevel: 3
 ---
 
-**Volume I — Foundations · Review draft · Godot 4 / GDScript**
+**Volume I - Foundations · Review draft · Godot 4 / GDScript**
 
 Learning to use an engine and learning to engineer a game with that engine are different skills. Individual tutorials explain movement, collision, inventory, dialogue, and other features; architecture explains how those features can coexist and evolve without making the whole project difficult to change.
 
@@ -20,7 +20,7 @@ By the end, you should be able to choose appropriate Godot base classes, disting
 The official Godot documentation establishes engine behavior. Named patterns come from established programming literature. The specific architecture recommendations in this guide are synthesized heuristics, not mandatory engine rules. Code examples are illustrative and have not yet been executed in a Godot project.
 :::
 
-## 1.1 — What makes good game architecture?
+## 1.1 - What makes good game architecture?
 
 Architecture is the organization of responsibilities, dependencies, data, and behavior within an application. Good architecture makes the next feature easier to implement without making existing features unnecessarily complicated.
 
@@ -63,7 +63,7 @@ Authorability deserves special attention. An elegant combat system that makes ev
 Scalability in games includes scaling content production, code maintenance, and the number of interacting mechanics. Optimize each according to demonstrated needs.
 :::
 
-## 1.2 — Godot's architectural model
+## 1.2 - Godot's architectural model
 
 Godot combines object-oriented scripts, hierarchical scene composition, event-driven communication, and configurable data objects. It is not inherently a conventional data-oriented entity-component system (ECS), and it does not require an enterprise application framework. See the [Godot design philosophy][philosophy] and [scene organization guidance][scenes].
 
@@ -102,7 +102,7 @@ Understanding these primitives is more useful than immediately memorizing a cata
 
 These are approximate correspondences, not exact equivalents. For example, Godot does not enforce that an Autoload's script can have only one instance. Likewise, a scene tree resembles a Composite but does not automatically implement every property of that design pattern. Later chapters examine the intent and trade-offs of each pattern.
 
-## 1.3 — Choosing between Node, Resource and RefCounted
+## 1.3 - Choosing between Node, Resource and RefCounted
 
 A common mistake is making everything a Node merely because Godot revolves around scenes. The engine provides several object lifetimes and capabilities. See [node alternatives][alternatives] and the [Object][object], [RefCounted][refcounted], [Resource][resource], and [Node][node] API references.
 
@@ -150,7 +150,7 @@ var damage := calculator.calculate(25.0, 10.0)
 
 This illustrative formula assumes nonnegative base damage. There is no need to allocate a scene node to perform it. Because it has no instance state, a static method is even simpler:
 
-```gdscript title="damage_calculator.gd — alternative"
+```gdscript title="damage_calculator.gd - alternative"
 class_name DamageCalculator
 extends RefCounted
 
@@ -213,7 +213,7 @@ A reasonable answer is Area2D (Node), Resource, RefCounted, and a static method 
 
 </details>
 
-## 1.4 — Configuration versus runtime state
+## 1.4 - Configuration versus runtime state
 
 **Configuration describes what something is supposed to be. Runtime state describes what has happened to a particular instance.**
 
@@ -308,7 +308,7 @@ This resembles the [Flyweight pattern][flyweight], which separates shared inform
 If you modify `definition.base_damage`, every weapon using that definition can observe the change. An individual damage bonus belongs on the weapon instance or in a modifier system instead.
 :::
 
-## 1.5 — Composition versus inheritance
+## 1.5 - Composition versus inheritance
 
 Inheritance expresses specialization. Composition assembles capabilities.
 
@@ -383,11 +383,11 @@ Inheritance is useful for families of strategies, requirements, effects, command
 Use inheritance to establish meaningful specialization or common contracts. Use composition to assemble independently varying capabilities. Neither is universally superior.
 :::
 
-## 1.6 — Encapsulation and state ownership
+## 1.6 - Encapsulation and state ownership
 
 ### Weak encapsulation
 
-```gdscript title="health_component.gd — initial approach"
+```gdscript title="health_component.gd - initial approach"
 class_name HealthComponent
 extends Node
 
@@ -468,7 +468,7 @@ An invariant is a condition that must remain true throughout an object's valid l
 
 Designing around invariants is often more valuable than starting with a named design pattern.
 
-## 1.7 — Coupling and cohesion
+## 1.7 - Coupling and cohesion
 
 ### Coupling
 
@@ -508,7 +508,7 @@ Enemy -> UI internals    Enemy -> HealthComponent
 
 Aim for high cohesion and appropriately low coupling, not zero coupling. A movement controller depending on CharacterBody2D may be entirely appropriate. Removing useful dependencies can introduce unnecessary indirection.
 
-## 1.8 — Applying SOLID principles to Godot
+## 1.8 - Applying SOLID principles to Godot
 
 SOLID provides design heuristics, not a requirement to introduce an interface for every class.
 
@@ -563,7 +563,7 @@ func resolve_attack(base_damage: float, target: HealthComponent) -> void:
 
 This example reduces dependence on a particular player or enemy scene. Strictly speaking it still depends on a concrete HealthComponent; it illustrates narrowing a dependency, not necessarily full dependency inversion. If combat rules must work independently of the engine-facing health implementation, introduce an appropriate stable contract or domain model and supply its implementation from the surrounding application. Do not add that abstraction merely because the principle exists.
 
-## 1.9 — Architectural boundaries and lifetimes
+## 1.9 - Architectural boundaries and lifetimes
 
 Before asking whether something should be an Autoload, ask how long it should exist.
 
@@ -594,7 +594,7 @@ Making encounter state global forces explicit cleanup at level transitions, new 
 Prefer the smallest lifetime that satisfies the requirements. Global accessibility and persistence are separate design decisions.
 :::
 
-## 1.10 — Architectural ownership versus scene-tree ownership
+## 1.10 - Architectural ownership versus scene-tree ownership
 
 The word ownership has several meanings in Godot.
 
@@ -619,7 +619,7 @@ The character is the tree parent. HealthComponent owns the health state. HealthB
 
 The engine's `Node.owner` property has a distinct serialization purpose; it is not a gameplay authority marker. See the [Node API][node] for the exact ownership rules.
 
-## 1.11 — A practical baseline architecture
+## 1.11 - A practical baseline architecture
 
 The following is a reasonable starting point for a moderately complex single-player game, not a mandatory template.
 
@@ -642,7 +642,7 @@ This is a conceptual ownership diagram. SessionState could be a RefCounted objec
 
 A small arcade game may need only a world, player, and HUD. A large RPG may have multiple simulation models, world subsystems, and entity registries. Begin with the responsibilities actually required.
 
-## 1.12 — Architectural decision-making reference
+## 1.12 - Architectural decision-making reference
 
 Use this table when introducing a new capability.
 
@@ -675,7 +675,7 @@ Needs scene-tree facilities?
 
 Interchangeable behavior may warrant a shared contract with multiple implementations regardless of the chosen base class. If both physics participation and asset configuration are required, compose a Node with a Resource instead of treating the selection as exclusive.
 
-## 1.13 — Common architectural mistakes
+## 1.13 - Common architectural mistakes
 
 | Mistake | Better approach |
 | --- | --- |
@@ -691,7 +691,7 @@ Interchangeable behavior may warrant a shared contract with multiple implementat
 | Build a framework before gameplay | Complete a feature, then evolve its structure. |
 | Optimize hypothetical bottlenecks | Profile representative workloads first. |
 
-## 1.14 — Recommended foundational principles
+## 1.14 - Recommended foundational principles
 
 These conventions form the baseline for later chapters:
 
@@ -706,7 +706,7 @@ These conventions form the baseline for later chapters:
 
 Architecture should increase your ability to build games, not increase the prerequisites you believe must be satisfied before building one.
 
-## 1.15 — Practical exercise: the damageable entity sandbox
+## 1.15 - Practical exercise: the damageable entity sandbox
 
 **Objective:** Apply the principles from this chapter without constructing an elaborate framework.
 
@@ -739,19 +739,19 @@ Use the same HealthComponent implementation for all three entities. Introduce a 
 
 </details>
 
-## 1.16 — Chapter references
+## 1.16 - Chapter references
 
 ### Official Godot documentation
 
-- [Godot's design philosophy][philosophy] — the engine's general architectural model.
-- [What are Godot classes?][classes] — applying object-oriented principles to engine objects.
-- [Scene organization][scenes] — independence and dependencies.
-- [When and how to avoid using nodes for everything][alternatives] — alternative object types.
-- [When to use scenes versus scripts][scene_scripts] — choosing a representation.
-- [Godot interfaces][interfaces] — accessing objects and defining practical contracts.
-- [Autoloads versus regular nodes][autoload_tradeoffs] and [Singletons (Autoload)][autoload] — global accessibility and lifetime.
-- [Resources][resources] and [Resource API][resource] — serialization, sharing, and duplication.
-- [Object][object], [RefCounted][refcounted], [Node][node], and [PackedScene][packedscene] — engine API details.
+- [Godot's design philosophy][philosophy] - the engine's general architectural model.
+- [What are Godot classes?][classes] - applying object-oriented principles to engine objects.
+- [Scene organization][scenes] - independence and dependencies.
+- [When and how to avoid using nodes for everything][alternatives] - alternative object types.
+- [When to use scenes versus scripts][scene_scripts] - choosing a representation.
+- [Godot interfaces][interfaces] - accessing objects and defining practical contracts.
+- [Autoloads versus regular nodes][autoload_tradeoffs] and [Singletons (Autoload)][autoload] - global accessibility and lifetime.
+- [Resources][resources] and [Resource API][resource] - serialization, sharing, and duplication.
+- [Object][object], [RefCounted][refcounted], [Node][node], and [PackedScene][packedscene] - engine API details.
 
 ### Game architecture literature
 

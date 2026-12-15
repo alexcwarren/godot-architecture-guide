@@ -1,5 +1,5 @@
 ---
-title: "Part 4 — Data and State Architecture"
+title: "Part 4 - Data and State Architecture"
 description: "Design data-driven gameplay, separate configuration from runtime state, establish persistent identity, and build reliable save and load boundaries in Godot 4."
 sidebar:
   order: 4
@@ -8,7 +8,7 @@ tableOfContents:
   maxHeadingLevel: 3
 ---
 
-**Volume I — Foundations · Review draft · Godot 4 / GDScript**
+**Volume I - Foundations · Review draft · Godot 4 / GDScript**
 
 [Part 3](../part-03/) examined how gameplay systems communicate. This chapter asks what those systems communicate about: data, state, identity and the rules governing their evolution.
 
@@ -20,7 +20,7 @@ By the end of this chapter, you should be able to design editor-authored definit
 The examples target single-player Godot 4 games using typed GDScript. The core case study avoids APIs exclusive to newer minor releases. Version-dependent alternatives are identified separately. Examples are illustrative and have not been executed in Godot. Architectural recommendations are synthesized guidance rather than mandatory engine rules.
 :::
 
-## 4.1 — Understanding the kinds of game data
+## 4.1 - Understanding the kinds of game data
 
 Before choosing a class or storage mechanism, identify what the information means. The word data can refer to a weapon's base damage, its current durability, a texture, a player's settings, or a record of an event that occurred an hour ago. These have different lifetimes, authorities and persistence requirements.
 
@@ -54,7 +54,7 @@ This distinction is especially useful in turn-based games: the rules can resolve
 
 A field does not deserve a global location merely because multiple systems read it. It needs a well-defined owner and an appropriate way for consumers to access it.
 
-## 4.2 — Designing custom Resources
+## 4.2 - Designing custom Resources
 
 **Intent:** Represent reusable, editor-authored game content without hardcoding every variation in gameplay scripts.
 
@@ -103,7 +103,7 @@ Export annotations improve authoring but are not a comprehensive runtime validat
 
 Custom Resources intended for editor construction or duplication should not require mandatory constructor parameters. Prefer defaults and validation. See [GDScript exports](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_exports.html) and the [Resource API](https://docs.godotengine.org/en/stable/classes/class_resource.html).
 
-## 4.3 — Data-driven design and behavioral configuration
+## 4.3 - Data-driven design and behavioral configuration
 
 Data-driven design moves decisions about content out of hardcoded implementation branches and into authored data. It does not mean eliminating code or putting an entire programming language into JSON.
 
@@ -218,7 +218,7 @@ A requirement should normally describe what must be true, not remember whether i
 
 If only one boss has a complex, bespoke mechanic, a dedicated script may be more understandable than a generalized rule interpreter. If you introduce nested conditions, loops, variables and custom expressions into an asset format, you may be building a second programming language. Prefer GDScript until the authoring need justifies that cost.
 
-## 4.4 — Configuration versus runtime state
+## 4.4 - Configuration versus runtime state
 
 Part 1 introduced the distinction; here we turn it into a repeatable design.
 
@@ -272,7 +272,7 @@ The example assumes validated, non-null definitions and a convention that defini
 
 Do not introduce a separate model simply because a scene has a few mutable fields. A projectile's remaining lifetime can remain in its script. Extract a model when it needs independent lifetime, testing, multiple presentations or meaningful persistence.
 
-## 4.5 — Resource sharing, copying and aliasing
+## 4.5 - Resource sharing, copying and aliasing
 
 Under normal cached loading, a Resource path can resolve to an existing in-memory object. Two references to the same `.tres` therefore do not imply two independent copies. The exact loading policy is configurable through [ResourceLoader](https://docs.godotengine.org/en/stable/classes/class_resourceloader.html).
 
@@ -317,7 +317,7 @@ A shallow copy is sufficient here because the elements are value-like IDs. A col
 
 Create two scenes using a shared Resource. Print whether their references compare equal. Change a field in one, observe the other, then repeat with scene-local configuration and with separate runtime instances. Add a nested Resource to expose any assumptions about copying. Record what your installed Godot version actually does.
 
-## 4.6 — Flyweight
+## 4.6 - Flyweight
 
 **Intent:** Share the expensive or repeated portion of an object's information while keeping instance-specific information separate.
 
@@ -367,7 +367,7 @@ Use it when repeated content has a genuinely shareable portion or when definitio
 
 Further reading: Robert Nystrom, [Flyweight](https://gameprogrammingpatterns.com/flyweight.html), and Godot's [MultiMesh](https://docs.godotengine.org/en/stable/classes/class_multimesh.html).
 
-## 4.7 — Prototype and template-based construction
+## 4.7 - Prototype and template-based construction
 
 **Intent:** Construct new objects from existing templates rather than encoding each concrete variant in its own construction routine.
 
@@ -405,7 +405,7 @@ A template creates an object according to its authored defaults. A snapshot rest
 
 Further reading: [Prototype](https://gameprogrammingpatterns.com/prototype.html) and [PackedScene](https://docs.godotengine.org/en/stable/classes/class_packedscene.html).
 
-## 4.8 — Authoritative state and invariants
+## 4.8 - Authoritative state and invariants
 
 A single source of truth does not mean one enormous GameState object. It means one clearly designated authority for each fact.
 
@@ -455,7 +455,7 @@ Suppose purchasing an item requires both deducting gold and adding an item. Neit
 
 For simple synchronous code, prevalidation plus a known non-failing commit can suffice. If callbacks can change conditions, or commits can fail, introduce an explicit batch/transaction mechanism. Merely delaying a signal does not make multiple mutations atomic.
 
-## 4.9 — Queries, snapshots and reactive presentation
+## 4.9 - Queries, snapshots and reactive presentation
 
 A model owns state; a view presents a projection of that state. The projection may cache formatted text or an animated number but should not become a second independent gameplay authority.
 
@@ -496,7 +496,7 @@ Binding synchronizes current state immediately; the signal handles subsequent ch
 
 For example, a card-game AI evaluating a hypothetical turn must not mutate the real board while considering its options. It can construct an independent simulation state, perform a pure calculation or use reversible operations with carefully defined semantics. Copying the visible scene is generally unnecessary.
 
-## 4.10 — Derived data and the Dirty Flag pattern
+## 4.10 - Derived data and the Dirty Flag pattern
 
 **Intent:** Avoid repeating an expensive calculation when its source data has not changed.
 
@@ -545,7 +545,7 @@ Do not save the cache as authoritative state. Rebuild it from its inputs after l
 
 Further reading: [Dirty Flag](https://gameprogrammingpatterns.com/dirty-flag.html).
 
-## 4.11 — Game session and world-state lifetimes
+## 4.11 - Game session and world-state lifetimes
 
 Consider a game consisting of a main menu, a town, a dungeon and a battle scene. Which information survives each transition?
 
@@ -590,7 +590,7 @@ Not every entity needs to exist as a runtime model outside its level. Keep only 
 
 A session root may own references to several focused models. Avoid turning it into a single dictionary that every script can freely modify. The separation between ownership and access established in earlier chapters still applies.
 
-## 4.12 — Persistent identity
+## 4.12 - Persistent identity
 
 Identity answers a different question from equality. Two swords of the same type can have different histories and owners. Two NPC nodes recreated at different times may represent the same persistent character.
 
@@ -629,7 +629,7 @@ A production restore method must validate the saved counter and ensure it is bey
 
 Treat content IDs like a public persistence contract. Changing `iron_sword` to `sword_iron` may break existing saves. Keep an alias or migrate old records. If content is removed, choose explicitly between replacement, recovery with warnings, or rejecting an incompatible save. Never silently substitute an unrelated asset.
 
-## 4.13 — Catalogs and reference resolution
+## 4.13 - Catalogs and reference resolution
 
 A content catalog maps stable IDs to authored definitions. It is not necessarily an Autoload or service locator. A loader, factory or session can receive the catalog explicitly.
 
@@ -662,7 +662,7 @@ Paths can work in a small prototype. But content moves when a project is reorgan
 
 An NPC record might reference a faction, family members and memories. Save references as IDs rather than recursively serializing the complete NPC objects. Restore all identities first, then resolve relationships in a second pass. This accommodates cycles such as two NPCs referring to each other and lets you detect missing references explicitly.
 
-## 4.14 — Serialization as an architectural boundary
+## 4.14 - Serialization as an architectural boundary
 
 Serialization translates a runtime representation into a format that can be stored or transmitted. Persistence determines what should be kept and when. The two are related but not equivalent.
 
@@ -691,7 +691,7 @@ JSON does not natively represent Godot vectors, colors, Resource references or S
 
 Avoid treating successful parsing as proof that the save is valid. A syntactically correct document can still contain missing IDs, negative inventory quantities or an unsupported schema version.
 
-## 4.15 — Snapshots, versioning and migrations
+## 4.15 - Snapshots, versioning and migrations
 
 A useful persistence document records a format version and the state needed to recreate the game. It need not record every detail in memory.
 
@@ -740,7 +740,7 @@ A migration is not a replacement for validation. The migrated document still req
 
 Save authoritative facts and necessary reconstruction inputs, not incidental implementation state. For example, store whether a quest is complete, not the current color of its UI badge. Do store presentation state if the design requires resuming a cinematic at an exact moment; the distinction follows requirements, not a blanket prohibition.
 
-## 4.16 — Safe save and load workflows
+## 4.16 - Safe save and load workflows
 
 A robust save operation is more than calling `JSON.stringify()` on a dictionary. Establish a consistency point: after a turn resolves, after a transaction commits, or at another moment when the invariants of all participating models hold.
 
@@ -777,7 +777,7 @@ If you move serialization or disk work to another thread, capture a detached sna
 
 See [Godot thread-safe APIs](https://docs.godotengine.org/en/stable/tutorials/performance/thread_safe_apis.html) for engine restrictions. The case study uses synchronous IO for simplicity.
 
-## 4.17 — Randomness, reproducibility and simulation state
+## 4.17 - Randomness, reproducibility and simulation state
 
 Randomness is also state. A procedural dungeon, shuffled deck or NPC decision sequence can depend on a random stream. Calling a global random function from unrelated systems may change the sequence consumed by gameplay.
 
@@ -800,7 +800,7 @@ The [RandomNumberGenerator documentation](https://docs.godotengine.org/en/stable
 
 A snapshot records what is true now. An event log records what happened. Replaying commands or events to reconstruct a world can be valuable for debugging or turn-based replays, but requires stable semantics, deterministic processing and compatible history. Most single-player games should start with snapshots rather than full event sourcing.
 
-## 4.18 — Integrated case study: persistent adventure state
+## 4.18 - Integrated case study: persistent adventure state
 
 This case study combines the preceding ideas in a small RPG-style interaction sandbox. It is intentionally not an inventory framework or a complete game. The player can collect stackable items and unlock a named door. Those facts survive level replacement and save/load.
 
@@ -826,7 +826,7 @@ SessionHost → AdventureState ← Door / pickup commands
            snapshot ↔ AdventureSave ↔ user:// file
 ```
 
-### Step 1 — Author content
+### Step 1 - Author content
 
 ```gdscript title="adventure_item_definition.gd"
 class_name AdventureItemDefinition
@@ -858,7 +858,7 @@ func find(id: StringName) -> AdventureItemDefinition:
 
 Create two `.tres` files, one with ID `gate_key` and another with ID `potion`. They use AdventureItemDefinition. The catalog is assembled once and treated as read-only once gameplay starts.
 
-### Step 2 — Implement the authoritative model
+### Step 2 - Implement the authoritative model
 
 ```gdscript title="adventure_state.gd"
 class_name AdventureState
@@ -962,7 +962,7 @@ This model establishes several contracts. Only registered IDs enter inventory. Q
 
 The schema supports exactly one door, intentionally. The list representation leaves room for a future version with more doors, but version 1 rejects anything beyond its declared domain. There is no requirement that an unlocked door imply zero keys; the player could have acquired additional keys afterward.
 
-### Step 3 — Implement a bounded persistence adapter
+### Step 3 - Implement a bounded persistence adapter
 
 ```gdscript title="adventure_save.gd"
 class_name AdventureSave
@@ -1007,7 +1007,7 @@ This adapter writes directly to its supplied path. For the exercise, supply a di
 
 The adapter depends on the model's snapshot contract, not the scene tree. The model does not need to know the file format's storage path. JSON parsing, schema validation and model construction are separate steps.
 
-### Step 4 — Bind a door view
+### Step 4 - Bind a door view
 
 ```gdscript title="adventure_gate.gd"
 class_name AdventureGate
@@ -1037,7 +1037,7 @@ func _refresh() -> void:
 
 This view represents the gate using two visual nodes, with no collision behavior included. If you add a collision shape and change it during a physics callback, respect Godot's deferred physics mutation constraints. Do not let collision become the authoritative unlocked flag.
 
-### Step 5 — Assemble the sandbox
+### Step 5 - Assemble the sandbox
 
 ```gdscript title="adventure_session_host.gd"
 class_name AdventureSessionHost
@@ -1119,7 +1119,7 @@ Try editing the saved quantity to `-1`, changing the ID to an unknown item, or r
 
 There is no permanent pickup record, so the test button can grant multiple keys. A real one-time pickup would need its own persistent ID and consumed flag, updated together with the inventory grant. There are no equipment instances, quests, migrations beyond version rejection, level transition controller, or production-safe file publication. These are separate requirements, not missing pieces that must all be implemented before using the basic architecture.
 
-## 4.19 — Testing data architecture
+## 4.19 - Testing data architecture
 
 Models that do not need a scene tree are convenient to test with ordinary GDScript. The following small smoke test can run inside a temporary Node's `_ready()` or be adapted to a testing framework. It uses the case-study classes.
 
@@ -1165,7 +1165,7 @@ Assertions are development-time checks; do not place essential production side e
 
 Test the semantic equivalence of restored state, not necessarily byte-for-byte equality of files. Ordering of keys or formatting may change without changing the meaning. Also test real exported builds and platform-specific storage behavior before releasing a persistence feature.
 
-## 4.20 — Architectural anti-patterns and decision reference
+## 4.20 - Architectural anti-patterns and decision reference
 
 | Anti-pattern | Consequence | Better starting point |
 | --- | --- | --- |
@@ -1214,9 +1214,9 @@ Can several instances safely share it?
 | Save campaign state | Explicit versioned snapshot |
 | Restore procedural randomness | Saved outcomes or compatible RNG state |
 
-## 4.21 — Practical exercises
+## 4.21 - Practical exercises
 
-### Exercise A — Definition and instance laboratory
+### Exercise A - Definition and instance laboratory
 
 **Objective:** Understand sharing and independent state. Create two weapons from one definition. Modify durability separately, then deliberately mutate a shared field to observe aliasing. Repeat with a nested Resource and examine duplication behavior in your Godot version.
 
@@ -1227,7 +1227,7 @@ Acceptance criteria:
 - A new weapon type requires a new asset, not a new weapon controller.
 - You can state why blindly duplicating the entire object graph is unnecessary.
 
-### Exercise B — Data-driven interaction toy
+### Exercise B - Data-driven interaction toy
 
 **Objective:** Separate rules from context. Build a lever and locked gate using requirement and effect Resources. Construct two independent FlagStores and run the same interaction definitions against each.
 
@@ -1238,7 +1238,7 @@ Acceptance criteria:
 - Adding a second gate with a different flag does not require a new requirement script.
 - Invalid configuration is detected before an interaction applies effects.
 
-### Exercise C — Persistent adventure state
+### Exercise C - Persistent adventure state
 
 **Objective:** Establish a complete save/load boundary. Implement the integrated case study, then add one one-time collectible with a persistent ID. Extend the snapshot to record its consumed state and define a migration for old saves.
 
@@ -1251,7 +1251,7 @@ Acceptance criteria:
 - Malformed or incompatible saves leave the current session unchanged.
 - An older fixture migrates according to an explicitly documented default.
 
-### Exercise D — Derived data and invalidation
+### Exercise D - Derived data and invalidation
 
 **Objective:** Understand the cost of caching. Create a character attack calculation using base stats, equipment and buffs. First calculate directly. Then implement a dirty flag and count actual recomputations while repeatedly querying the result.
 
@@ -1272,7 +1272,7 @@ Acceptance criteria:
 6. What is the smallest snapshot that faithfully recreates the required experience?
 7. Which design choices address current requirements, and which are speculative?
 
-## 4.22 — Chapter summary
+## 4.22 - Chapter summary
 
 | Principle | Practical implication |
 | --- | --- |
@@ -1290,9 +1290,9 @@ Acceptance criteria:
 
 This concludes Volume I. The first four chapters establish the building blocks, composition boundaries, communication mechanisms and state models needed to evaluate the patterns in Volume II. Patterns are not replacements for those foundations: they organize particular recurring problems within them.
 
-The next chapter, Part 5 — Behavioral Patterns, will examine how interchangeable strategies, states, commands and decision-making policies can be built on top of explicit state and dependency contracts.
+The next chapter, Part 5 - Behavioral Patterns, will examine how interchangeable strategies, states, commands and decision-making policies can be built on top of explicit state and dependency contracts.
 
-## 4.23 — Chapter references
+## 4.23 - Chapter references
 
 ### Official Godot documentation
 
@@ -1319,9 +1319,9 @@ The next chapter, Part 5 — Behavioral Patterns, will examine how interchangeab
 
 | Reference | Relevant material |
 | --- | --- |
-| Robert Nystrom — [Flyweight](https://gameprogrammingpatterns.com/flyweight.html) | Shared and instance-specific state |
-| Robert Nystrom — [Prototype](https://gameprogrammingpatterns.com/prototype.html) | Template-based creation |
-| Robert Nystrom — [Dirty Flag](https://gameprogrammingpatterns.com/dirty-flag.html) | Derived-data caching |
-| Gamma, Helm, Johnson and Vlissides — *Design Patterns* (1994) | Formal Flyweight and Prototype patterns |
+| Robert Nystrom - [Flyweight](https://gameprogrammingpatterns.com/flyweight.html) | Shared and instance-specific state |
+| Robert Nystrom - [Prototype](https://gameprogrammingpatterns.com/prototype.html) | Template-based creation |
+| Robert Nystrom - [Dirty Flag](https://gameprogrammingpatterns.com/dirty-flag.html) | Derived-data caching |
+| Gamma, Helm, Johnson and Vlissides - *Design Patterns* (1994) | Formal Flyweight and Prototype patterns |
 
 The engine documentation for Resources, version-specific duplication, save games, JSON, FileAccess and RNG was checked during drafting. The original Game Programming Patterns chapter URLs could not be retrieved during this installment and are included as established further reading. The case study, ownership recommendations and persistence schema are original illustrative designs, not prescribed Godot architectures.

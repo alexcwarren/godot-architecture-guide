@@ -1,5 +1,5 @@
 ---
-title: "Part 3 — Communication and Dependencies"
+title: "Part 3 - Communication and Dependencies"
 description: "Choose communication mechanisms, manage dependencies and lifetimes, and coordinate independent gameplay systems in Godot 4."
 sidebar:
   order: 3
@@ -8,7 +8,7 @@ tableOfContents:
   maxHeadingLevel: 3
 ---
 
-**Volume I — Foundations · Review draft · Godot 4 / GDScript**
+**Volume I - Foundations · Review draft · Godot 4 / GDScript**
 
 [Part 2](../part-02/) established how to assemble an entity from cooperating components. This chapter moves beyond the individual entity: how should a combat system notify a quest system, how should a HUD obtain inventory information, and who decides when a gameplay operation is complete?
 
@@ -18,7 +18,7 @@ A scalable architecture does not eliminate dependencies. It makes them intention
 Examples target Godot 4 and typed GDScript, primarily single-player games. Some examples are alternatives or excerpts rather than files intended to coexist. The integrated case study in Section 3.18 specifies its own assembly. Examples have been reviewed conceptually but not run in Godot. Recommendations are architectural heuristics, not engine requirements.
 :::
 
-## 3.1 — Understanding dependencies and communication
+## 3.1 - Understanding dependencies and communication
 
 A dependency exists when one object requires something from another: its behavior, data, availability, type or a shared convention. Communication is the mechanism by which objects exchange requests and information.
 
@@ -48,7 +48,7 @@ The second is not automatically better. It adds a routing problem: which health 
 
 A parent-child relationship expresses hierarchy and lifetime. A dependency graph expresses which objects require others. Siblings can depend on one another; a Resource may be used by many nodes without appearing in the tree. Draw dependency arrows separately from scene hierarchy diagrams when troubleshooting architecture.
 
-## 3.2 — Commands, queries and notifications
+## 3.2 - Commands, queries and notifications
 
 Before choosing a mechanism, identify the intention of the interaction.
 
@@ -75,7 +75,7 @@ The caller explicitly depends on the result of removal. In contrast, `inventory_
 Name notifications after facts or occurrences, and name commands after actions. This helps identify whether a handler is reacting to something or is responsible for making it happen.
 :::
 
-## 3.3 — Direct method calls
+## 3.3 - Direct method calls
 
 **Intent:** Request behavior from a known collaborator or obtain a result immediately.
 
@@ -107,7 +107,7 @@ If a health component calls the HUD, sound player, quest tracker and achievement
 
 A direct call does not require the caller to find its target using a node path. Inject the reference or pass it as an argument. Directness of communication and acquisition of a dependency are separate architectural choices.
 
-## 3.4 — Signals and the Observer pattern
+## 3.4 - Signals and the Observer pattern
 
 **Intent:** Allow interested objects to react to a publisher without requiring the publisher to know their identities.
 
@@ -180,7 +180,7 @@ Do not rely on an optional observer to preserve the publisher's core invariants.
 
 Further reading: Robert Nystrom, [Observer](https://gameprogrammingpatterns.com/observer.html).
 
-## 3.5 — Callables and callbacks
+## 3.5 - Callables and callbacks
 
 **Intent:** Provide an object with an operation to invoke without requiring it to know the implementing class.
 
@@ -225,7 +225,7 @@ A callback is appropriate for a small operation with a simple contract. If the b
 
 See the [Callable API](https://docs.godotengine.org/en/stable/classes/class_callable.html).
 
-## 3.6 — Dependency injection in practice
+## 3.6 - Dependency injection in practice
 
 Part 2 introduced Inspector, constructor, property, configuration-method and method injection. Here the focus is on assembly across systems.
 
@@ -278,9 +278,9 @@ The scene tree does not literally contain the FlagStore; the diagram shows logic
 
 A context object is useful when several values form a coherent operation input. It becomes a disguised service locator if it simply exposes every system in the game.
 
-Further reading: [Martin Fowler — Dependency Injection and Service Locator](https://martinfowler.com/articles/injection.html) and [Godot scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html).
+Further reading: [Martin Fowler - Dependency Injection and Service Locator](https://martinfowler.com/articles/injection.html) and [Godot scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html).
 
-## 3.7 — Dependency inversion and polymorphic contracts
+## 3.7 - Dependency inversion and polymorphic contracts
 
 Dependency injection answers how a collaborator is supplied. Dependency inversion answers which direction implementation dependencies point. They are related but not equivalent.
 
@@ -336,7 +336,7 @@ If the only inventory is a stable, lightweight InventoryModel, passing that mode
 
 GDScript also allows duck typing through method checks, which trades stronger static validation for flexibility. Prefer typed contracts for critical gameplay operations where practical; dynamic protocols are useful for loosely integrated nodes and tooling.
 
-## 3.8 — The Mediator pattern
+## 3.8 - The Mediator pattern
 
 **Intent:** Centralize cooperation among objects whose interactions would otherwise become scattered across their implementations.
 
@@ -388,7 +388,7 @@ This uses the Enemy and HealthComponent of Part 2 and deliberately treats the he
 
 A mediator knows participants and implements a policy. An event bus primarily distributes messages. If a bus starts deciding quest eligibility, combat order and loot, it is no longer just communication infrastructure. Name and scope the coordinator according to its gameplay responsibility rather than calling everything a manager.
 
-## 3.9 — Groups, discovery and registries
+## 3.9 - Groups, discovery and registries
 
 **Intent:** Find objects according to role or identity without hardcoding their tree paths.
 
@@ -452,7 +452,7 @@ func find_actor(id: StringName) -> Node2D:
 
 The world should register after assembly and unregister when an actor leaves its active scope. Weak references protect against stale destroyed targets but do not automatically unregister living actors removed from the world. Persistent identifiers must be stable across loading; a node instance ID is not a save-game identity. For a large population, avoid repeated full group scans per actor per frame; profile before introducing a spatial index.
 
-## 3.10 — Autoloads and global accessibility
+## 3.10 - Autoloads and global accessibility
 
 An Autoload is a node or scene installed under the root by Godot before the ordinary main scene. It is available across ordinary current-scene changes. Godot does not enforce a single instance of the underlying class.
 
@@ -483,7 +483,7 @@ A session can survive level changes if Main replaces only World children. It nee
 
 See [Autoloads versus regular nodes](https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html) and [Singletons (Autoload)](https://docs.godotengine.org/en/stable/tutorials/scripting/singletons_autoload.html).
 
-## 3.11 — The Service Locator pattern
+## 3.11 - The Service Locator pattern
 
 **Intent:** Provide a central way to obtain a service without supplying every dependency directly to each consumer.
 
@@ -512,9 +512,9 @@ A consumer receiving `SessionServices` can retrieve its flags or actors. This ty
 
 Use location for genuinely dynamic service selection or integration boundaries where it offers meaningful benefits. Avoid a universal `Services.get("anything")` as the default gameplay API. Missing mandatory services should fail during assembly rather than silently returning unrelated fallback objects.
 
-Further reading: [Service Locator — Game Programming Patterns](https://gameprogrammingpatterns.com/service-locator.html) and [Fowler's comparison](https://martinfowler.com/articles/injection.html).
+Further reading: [Service Locator - Game Programming Patterns](https://gameprogrammingpatterns.com/service-locator.html) and [Fowler's comparison](https://martinfowler.com/articles/injection.html).
 
-## 3.12 — Event buses and event aggregators
+## 3.12 - Event buses and event aggregators
 
 **Intent:** Distribute events among publishers and subscribers that do not have a direct relationship.
 
@@ -553,7 +553,7 @@ Document the publisher, meaning, payload, timing and scope of each important eve
 Avoid a generic `event_occurred(name, data)` signal for every interaction. It can be useful for extensibility or telemetry, but for ordinary gameplay it weakens discoverability and makes payload mistakes harder to detect. Named signals give contracts a visible home.
 :::
 
-## 3.13 — Event queues and deferred communication
+## 3.13 - Event queues and deferred communication
 
 **Intent:** Separate the moment a message is produced from the moment it is processed.
 
@@ -611,9 +611,9 @@ A delayed event that carries a target Node may be invalid when consumed. Instead
 | Resolve effects in turn order | Explicit queue or phase controller |
 | Delay a structural physics change that cannot happen in a callback | Engine deferral |
 
-A queue introduces latency, backlog and potentially stale messages. Define limits, cancellation and session reset behavior when those risks matter. See [Event Queue — Game Programming Patterns](https://gameprogrammingpatterns.com/event-queue.html).
+A queue introduces latency, backlog and potentially stale messages. Define limits, cancellation and session reset behavior when those risks matter. See [Event Queue - Game Programming Patterns](https://gameprogrammingpatterns.com/event-queue.html).
 
-## 3.14 — Signal lifetimes and connection management
+## 3.14 - Signal lifetimes and connection management
 
 A connection is a runtime relationship, not simply a line of code. Decide when it begins, when it ends, and whether it should survive a change in the subscriber's active state.
 
@@ -631,7 +631,7 @@ func bind_score(model: ScoreModel) -> void:
     unbind_score()
     _model = model
     if _model == null:
-        text = "—"
+        text = "-"
         return
     _model.score_changed.connect(_on_score_changed)
     _on_score_changed(_model.get_total())
@@ -674,7 +674,7 @@ func play_and_wait(animation: AnimationPlayer) -> void:
 
 `await` suspends this function until the signal occurs; it does not block the entire game. The example assumes a non-looping animation that will complete and a living owner. If the animation is interrupted, its expected completion may never occur; a different animation might finish instead. For critical state transitions, define interruption, cancellation and lifetime policies rather than relying on an unconditional await. Repeated calls to the same asynchronous operation can also create competing continuations.
 
-## 3.15 — Reentrancy, execution order and temporal coupling
+## 3.15 - Reentrancy, execution order and temporal coupling
 
 Reentrancy occurs when an operation is entered again, directly or indirectly, before its earlier invocation completes. Synchronous signals make this possible even in a single-threaded game.
 
@@ -728,7 +728,7 @@ If those operations are mandatory and ordered, use a coordinator. Optional notif
 When changing a signal to deferred delivery fixes a bug, investigate the underlying lifetime or ordering assumption. Deferral may be correct, but it is not a general cure for invalid state.
 :::
 
-## 3.16 — Circular dependencies
+## 3.16 - Circular dependencies
 
 Two objects can legitimately collaborate in both directions. Trouble arises when their mutual dependency prevents independent construction, creates recursive behavior, or makes ownership unclear.
 
@@ -763,7 +763,7 @@ RefCounted objects release themselves when no strong references remain. Two such
 
 See [RefCounted](https://docs.godotengine.org/en/stable/classes/class_refcounted.html) and [WeakRef](https://docs.godotengine.org/en/stable/classes/class_weakref.html).
 
-## 3.17 — Communication across architectural boundaries
+## 3.17 - Communication across architectural boundaries
 
 The farther a message travels from its source, the more important its contract becomes. Internal implementation signals may be highly specific; cross-system events should describe meaningful gameplay facts rather than internal node details.
 
@@ -793,7 +793,7 @@ This direction is a useful default, not a mandatory layered architecture. A part
 
 Use a Node reference for a short-lived operation against an active object. Use a stable identifier when an event or record must outlive that object's scene instance. A quest tracking a rescued NPC should not depend on the NPC's current NodePath. The NPC could be unloaded and instantiated again without invalidating quest progress.
 
-## 3.18 — Case study: combat, inventory, quests and UI
+## 3.18 - Case study: combat, inventory, quests and UI
 
 This example combines communication mechanisms rather than prescribing one for the entire game. The scenario is deliberately small: defeat one enemy, receive a token, advance a quest, and update a HUD. Defeat resolution is invoked only after another system has established a valid combat outcome. The example does not implement physics, targeting or the attack itself.
 
@@ -944,7 +944,7 @@ Combat caller      DefeatResolver       Inventory       Quest          HUD
 
 | Request | Accepted? | Tokens | Quest progress |
 | --- | --- | --- | --- |
-| Initial state | — | 0 | 0/3 |
+| Initial state | - | 0 | 0/3 |
 | `guard_01` | Yes | 1 | 1/3 |
 | `guard_01` again | No | 1 | 1/3 |
 | `guard_02` | Yes | 2 | 2/3 |
@@ -959,7 +959,7 @@ If the inventory and quest systems independently listen to `enemy_defeated`, tha
 
 If the game adds item pickups independent of defeat resolution, the inventory may need its own change notification or a higher-level inventory transaction. If many unrelated systems need defeat facts, introduce the session event bus from Section 3.12. If multiple combat outcomes must be resolved at turn boundaries, introduce the queue from Section 3.13. Do not implement these extensions until the corresponding requirement exists.
 
-## 3.19 — Communication-related anti-patterns
+## 3.19 - Communication-related anti-patterns
 
 | Anti-pattern | Symptom | Better starting point |
 | --- | --- | --- |
@@ -980,7 +980,7 @@ Start with the authoritative state owner. Did the command arrive? Was it accepte
 
 Use breakpoints in the publisher and handler, inspect `Signal.get_connections()`, and check whether the connected Callable is the intended one. Log stable entity IDs and session IDs when multiple instances are involved. For deferred events, log both emission and handling phases. This is more useful than scattering unrelated print statements through every script.
 
-## 3.20 — Architectural decision reference
+## 3.20 - Architectural decision reference
 
 ```text
 What is the intention?
@@ -1010,9 +1010,9 @@ After selecting a mechanism, decide how references are supplied, who owns the da
 | Persistent NPC lookup | ID registry | No persistent identity is required |
 | Application settings | Autoload or injected service | Multiple independent settings contexts are needed |
 
-## 3.21 — Practical exercises
+## 3.21 - Practical exercises
 
-### Exercise A — Direct commands and observers
+### Exercise A - Direct commands and observers
 
 Build a score model with a HUD and a separate sound or logging observer. Use the model from Section 3.4 as a starting point.
 
@@ -1024,7 +1024,7 @@ Acceptance criteria:
 - A HUD connected after several awards immediately displays the current score.
 - Rebinding the HUD to a new model stops updates from the old model.
 
-### Exercise B — Temporal coupling laboratory
+### Exercise B - Temporal coupling laboratory
 
 Create a model whose mutation emits a synchronous signal. Connect a handler that reads a second field before that field is updated. Fix the invariant by committing the complete mutation before emission. Then introduce a nested mutation from a handler and choose a policy for it.
 
@@ -1035,7 +1035,7 @@ Acceptance criteria:
 - The nested mutation is either rejected, queued, or deliberately supported.
 - You can explain the difference between this policy and merely using `CONNECT_DEFERRED`.
 
-### Exercise C — Cross-system coordination
+### Exercise C - Cross-system coordination
 
 Implement the case study in Section 3.18, then add an independent achievement observer. Keep the implementation limited to the one defeat operation; do not introduce a general quest framework.
 
@@ -1047,13 +1047,13 @@ Acceptance criteria:
 - The achievement observer can be removed without affecting mandatory rewards.
 - You can identify precisely which dependencies are structural, semantic or temporal.
 
-### Exercise D — Queue processing
+### Exercise D - Queue processing
 
 Create the queue from Section 3.13 and connect a handler that enqueues a second event while processing the first. Flush twice and record the order. Try a recursive flush from the handler and verify the guard.
 
 Acceptance criteria: messages created during a flush remain pending until a later explicit flush, the recursive flush does not deliver them prematurely, and you can explain what should happen to pending messages when a session ends.
 
-## 3.22 — Chapter summary
+## 3.22 - Chapter summary
 
 | Principle | Practical consequence |
 | --- | --- |
@@ -1069,7 +1069,7 @@ Acceptance criteria: messages created during a flush remain pending until a late
 
 Part 4 will build on these principles by examining how gameplay data is represented, shared, mutated and persisted. The communication boundaries established here are most useful when each system also has a clear source of truth.
 
-## 3.23 — Chapter references
+## 3.23 - Chapter references
 
 ### Official Godot documentation
 
@@ -1092,11 +1092,11 @@ Part 4 will build on these principles by examining how gameplay data is represen
 
 | Reference | Relevant material |
 | --- | --- |
-| Robert Nystrom — [Observer](https://gameprogrammingpatterns.com/observer.html) | Notification-based collaboration |
-| Robert Nystrom — [Command](https://gameprogrammingpatterns.com/command.html) | Representing requests as objects |
-| Robert Nystrom — [Event Queue](https://gameprogrammingpatterns.com/event-queue.html) | Temporal decoupling |
-| Robert Nystrom — [Service Locator](https://gameprogrammingpatterns.com/service-locator.html) | Service acquisition and hidden dependencies |
-| Martin Fowler — [Inversion of Control Containers and the Dependency Injection Pattern](https://martinfowler.com/articles/injection.html) | Injection versus service location |
-| Gamma, Helm, Johnson and Vlissides — Design Patterns (1994) | Mediator, Observer, Command and Facade |
+| Robert Nystrom - [Observer](https://gameprogrammingpatterns.com/observer.html) | Notification-based collaboration |
+| Robert Nystrom - [Command](https://gameprogrammingpatterns.com/command.html) | Representing requests as objects |
+| Robert Nystrom - [Event Queue](https://gameprogrammingpatterns.com/event-queue.html) | Temporal decoupling |
+| Robert Nystrom - [Service Locator](https://gameprogrammingpatterns.com/service-locator.html) | Service acquisition and hidden dependencies |
+| Martin Fowler - [Inversion of Control Containers and the Dependency Injection Pattern](https://martinfowler.com/articles/injection.html) | Injection versus service location |
+| Gamma, Helm, Johnson and Vlissides - Design Patterns (1994) | Mediator, Observer, Command and Facade |
 
 The Godot API and scene-organization guidance, along with Fowler's article, were consulted during preparation. Nystrom's individual chapter pages could not be retrieved during this draft and are included as established further-reading references rather than newly verified sources. The examples, decision tables and case study are original illustrative applications of these concepts, not official Godot prescriptions.

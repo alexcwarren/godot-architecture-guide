@@ -1,5 +1,5 @@
 ---
-title: "Part 2 — Scene Architecture and Composition"
+title: "Part 2 - Scene Architecture and Composition"
 description: "Design reusable Godot scenes and components, coordinate gameplay behavior, supply dependencies, and manage initialization and execution order."
 sidebar:
   order: 2
@@ -8,7 +8,7 @@ tableOfContents:
   maxHeadingLevel: 3
 ---
 
-**Volume I — Foundations · Review draft · Godot 4 / GDScript**
+**Volume I - Foundations · Review draft · Godot 4 / GDScript**
 
 Composition is more than splitting a large script into smaller scripts. A useful architecture establishes boundaries, makes dependencies explicit, assigns ownership of state, and determines how pieces cooperate. This chapter builds on [Part 1](../part-01/) and addresses how to assemble increasingly complex gameplay entities without building an unnecessary framework.
 
@@ -18,7 +18,7 @@ By the end, you should be able to design reusable scenes, identify component bou
 Examples use typed GDScript and primarily 2D single-player gameplay. Named classes in alternative examples are not intended to coexist under the same global class name. Code is illustrative and has not been executed in Godot. Architectural recommendations are heuristics, not engine requirements.
 :::
 
-## 2.1 — Understanding scenes as architectural boundaries
+## 2.1 - Understanding scenes as architectural boundaries
 
 A scene is a reusable arrangement of nodes. It can also serve as a boundary around a meaningful gameplay object. The surrounding game should not need to know every detail of how that object is constructed.
 
@@ -32,7 +32,7 @@ Player (CharacterBody2D)
 └── HealthComponent
 ```
 
-### 2.1.1 — The scene as a black box
+### 2.1.1 - The scene as a black box
 
 A trap can request damage through a player interface:
 
@@ -58,7 +58,7 @@ External systems ── requests ──> Player public interface
 
 This is a lightweight application of Facade. It does not require hiding every component: a component can deliberately be part of the public contract when appropriate.
 
-### 2.1.2 — Scene independence
+### 2.1.2 - Scene independence
 
 Ask whether a scene could be instantiated beneath a different parent without rewriting it. An enemy that looks up `/root/Main/World/Player` assumes a particular application layout and target identity. An injected reference avoids those assumptions:
 
@@ -78,7 +78,7 @@ func _physics_process(_delta: float) -> void:
 
 The enemy still requires a target to chase. Independence does not mean isolation; it means controlling how dependencies are acquired, what they promise, and how long they remain valid. See Godot's [scene organization guidance](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html).
 
-## 2.2 — Scene composition, object composition and the Component pattern
+## 2.2 - Scene composition, object composition and the Component pattern
 
 | Term | Meaning |
 | --- | --- |
@@ -106,11 +106,11 @@ The Component pattern trades local implementation simplicity for more flexible a
 Do not build an ECS simply because you want reusable gameplay capabilities.
 :::
 
-## 2.3 — Identifying good component boundaries
+## 2.3 - Identifying good component boundaries
 
 A component should represent a coherent capability, not merely an individual calculation. Acceleration, deceleration and velocity resolution often belong together because they jointly implement locomotion.
 
-### 2.3.1 — Reasons to extract a component
+### 2.3.1 - Reasons to extract a component
 
 | Pressure | Example |
 | --- | --- |
@@ -123,11 +123,11 @@ A component should represent a coherent capability, not merely an individual cal
 
 These are reasons to consider extraction, not automatic requirements.
 
-### 2.3.2 — Reasons to keep functionality together
+### 2.3.2 - Reasons to keep functionality together
 
 If proposed components constantly exchange internal state, make no sense independently, merely forward calls, or anticipate speculative requirements, splitting them may make the design worse. A one-variable component is not necessarily wrong, but it needs a concrete purpose.
 
-### 2.3.3 — Comparing granularity
+### 2.3.3 - Comparing granularity
 
 | Monolithic | Focused | Fragmented |
 | --- | --- | --- |
@@ -137,11 +137,11 @@ If proposed components constantly exchange internal state, make no sense indepen
 
 Keep behavior together until separation provides a concrete benefit. Script length alone is not a reliable measure of cohesion.
 
-## 2.4 — Choosing the type of component
+## 2.4 - Choosing the type of component
 
 A component is an architectural role, not a Godot base class. Choose the implementation according to what the responsibility needs.
 
-### 2.4.1 — Node-based components
+### 2.4.1 - Node-based components
 
 Nodes are useful for tree lifecycle, engine callbacks, physics participation, child timers and editor-authored scene relationships.
 
@@ -159,7 +159,7 @@ HitboxComponent (Area2D)
 
 This is only the hitbox's configuration and physical representation; collision layers, detection and damage application must still be implemented. A RefCounted object cannot itself act as an Area2D.
 
-### 2.4.2 — Object-based components
+### 2.4.2 - Object-based components
 
 An inventory model needs neither a transform nor a frame callback:
 
@@ -183,7 +183,7 @@ func get_quantity(item_id: StringName) -> int:
 
 A character can own its own instance using `var inventory := InventoryModel.new()`. This model can be tested independently of a scene. Capacity, item identity and removal rules are deliberately omitted.
 
-### 2.4.3 — Resource-based components
+### 2.4.3 - Resource-based components
 
 Resources are useful for editor-authored configuration and interchangeable behavior:
 
@@ -211,7 +211,7 @@ Multiple entities can share the same resistance definition when it is treated as
 
 See [When and how to avoid using nodes for everything](https://docs.godotengine.org/en/stable/tutorials/best_practices/node_alternatives.html).
 
-## 2.5 — Worked example: composing a character
+## 2.5 - Worked example: composing a character
 
 The character needs movement intent, physical movement, independent health and an entity-specific death response. Movement and health should be reusable by enemies.
 
@@ -294,7 +294,7 @@ func _on_died() -> void:
 
 This minimal implementation assumes all references are correctly assigned. Section 2.14 discusses validating that contract. Death stops movement but does not remove collision or the player; those are separate gameplay decisions.
 
-### 2.5.1 — Cooperation during a physics update
+### 2.5.1 - Cooperation during a physics update
 
 ```text
 Player -> Health: is_alive()
@@ -315,7 +315,7 @@ Movement -> CharacterBody2D: update velocity, move_and_slide()
 
 For example, four successive hits of 25 against an initially healthy 100 HP character result in 75, 50, 25 and 0 HP. Once dead, the root no longer requests movement. This demonstrates cooperation without transferring ownership of health to input or movement.
 
-### 2.5.2 — Reusing movement for enemies
+### 2.5.2 - Reusing movement for enemies
 
 ```gdscript title="enemy.gd"
 class_name Enemy
@@ -342,7 +342,7 @@ func take_damage(amount: int) -> void:
 
 The player and enemy share implementations, not mutable instances. They obtain movement intent differently and respond to death differently. This simple chase behavior does not implement pathfinding or arrival steering.
 
-### 2.5.3 — Architectural assessment
+### 2.5.3 - Architectural assessment
 
 Movement is independent of keyboard input; health is independent of death presentation; important operations have an explicit order. The movement component intentionally depends on CharacterBody2D. It is not a universal locomotion framework for rigid bodies, grid movement or 3D.
 
@@ -350,7 +350,7 @@ Movement is independent of keyboard input; health is independent of death presen
 Reusable within the intended domain is sufficient. Do not generalize an implementation solely to make it theoretically applicable everywhere.
 :::
 
-## 2.6 — The entity root as a coordinator
+## 2.6 - The entity root as a coordinator
 
 Components implement capabilities. Entity roots coordinate those capabilities. If movement, combat, input and animation all independently decide how to react to death, the overall policy can become scattered and difficult to trace.
 
@@ -362,7 +362,7 @@ Components implement capabilities. Entity roots coordinate those capabilities. I
                               Presentation (also coordinated by Player)
 ```
 
-### 2.6.1 — Appropriate responsibilities
+### 2.6.1 - Appropriate responsibilities
 
 | Root responsibility | Delegate elsewhere |
 | --- | --- |
@@ -375,7 +375,7 @@ An expanded death response might explicitly stop locomotion, disable combat, pla
 
 This resembles Mediator: the root establishes cooperation without absorbing the detailed implementations.
 
-### 2.6.2 — Avoiding the God Object
+### 2.6.2 - Avoiding the God Object
 
 A coordinator becomes a problem when it maintains every component's state, implements their rules, or orchestrates unrelated systems. Introduce focused subsystem coordinators when complexity warrants them:
 
@@ -397,7 +397,7 @@ Player
 
 Combat coordinates attacks, weapons and targeting; Player decides whether combat is allowed. This hierarchical composition is one way to scale without introducing a separate framework.
 
-### 2.6.3 — Direct component communication
+### 2.6.3 - Direct component communication
 
 Not every interaction needs mediation. Regeneration exists specifically to restore health:
 
@@ -422,11 +422,11 @@ The dependency is intrinsic. Routing the healing through Player would add a forw
 | Status effects modify locomotion | Locomotion policy |
 | Death contributes to quest progress | External gameplay coordination |
 
-## 2.7 — Dependency injection in Godot
+## 2.7 - Dependency injection in Godot
 
 **Intent:** Supply an object with what it needs instead of making it discover or construct the dependency itself.
 
-### 2.7.1 — Discovery versus injection
+### 2.7.1 - Discovery versus injection
 
 ```gdscript
 # Discovery: assumes a particular hierarchy.
@@ -438,7 +438,7 @@ The dependency is intrinsic. Routing the healing through Player would add a forw
 
 Injection removes unnecessary structural assumptions, not the actual dependency on HealthComponent.
 
-### 2.7.2 — Five practical forms
+### 2.7.2 - Five practical forms
 
 **Inspector injection:** Assign the exported HealthComponent reference in the scene editor. Useful for stable scene-authored relationships. Missing assignments must be validated.
 
@@ -490,13 +490,13 @@ Configure before tree entry when `_ready()` needs these values. This assumes the
 | Property | Assignment | Replaceable references |
 | Method argument | Operation duration | Operation-specific dependency |
 
-### 2.7.3 — Composition roots
+### 2.7.3 - Composition roots
 
 A composition root assembles objects and supplies their dependencies. Main may assemble application services, a session may assemble gameplay systems, a level may assign enemy targets, and Player may bind its internal components. Dependencies should be assembled at the boundary that understands their relationship. A dependency injection framework is not necessary.
 
 See Martin Fowler's [Dependency Injection article](https://martinfowler.com/articles/injection.html) for the general pattern.
 
-## 2.8 — Referencing nodes: practical guidelines
+## 2.8 - Referencing nodes: practical guidelines
 
 ### Direct paths and scene-unique names
 
@@ -530,13 +530,13 @@ Groups are useful for role-based discovery, including dynamic targets and broadc
 
 See [Scene unique nodes](https://docs.godotengine.org/en/stable/tutorials/scripting/scene_unique_nodes.html) and [Groups](https://docs.godotengine.org/en/stable/tutorials/scripting/groups.html).
 
-## 2.9 — Communication within composed entities
+## 2.9 - Communication within composed entities
 
-### 2.9.1 — Commands versus notifications
+### 2.9.1 - Commands versus notifications
 
 `health.take_damage(25)` requests an operation from an identified authority. `health_changed.emit(current, maximum)` announces a resulting state change. Direct calls are generally appropriate for requests and signals for notifications. This distinction is a design heuristic: UI input signals can legitimately represent intent.
 
-### 2.9.2 — Connecting a health bar
+### 2.9.2 - Connecting a health bar
 
 ```gdscript title="character_health_bar.gd"
 class_name CharacterHealthBar
@@ -555,11 +555,11 @@ func _on_health_changed(current: int, maximum: int) -> void:
 
 The bar knows its model; the model does not know its bar. The initial read is essential because a signal is not a historical record. This example assumes health initialization has already happened, which is not automatically guaranteed between arbitrary siblings.
 
-### 2.9.3 — Signal forwarding
+### 2.9.3 - Signal forwarding
 
 A Player can forward its health component's `died` notification through its own signal. External systems then subscribe to Player rather than navigating internal paths. Forward selectively: exposing a focused health model directly to a HUD can be simpler than duplicating every method and signal on the root.
 
-### 2.9.4 — Synchronous and deferred notification
+### 2.9.4 - Synchronous and deferred notification
 
 Ordinary signal connections invoke handlers during emission. An observer can therefore call back into the source before the original operation returns, creating reentrancy. Establish valid state before emitting, avoid relying on observer order, and define a policy for recursive mutations.
 
@@ -569,9 +569,9 @@ health.health_changed.connect(_on_health_changed, CONNECT_DEFERRED)
 
 A deferred connection schedules the receiver for later execution. It is not a separate thread or a guarantee of execution on the next physics tick. A receiver querying live state may see a newer value than the event payload. Use explicit queues when ordering and delivery boundaries are gameplay requirements. Part 3 will explore these issues in depth.
 
-## 2.10 — Node lifecycle and initialization order
+## 2.10 - Node lifecycle and initialization order
 
-### 2.10.1 — Initialization sequence
+### 2.10.1 - Initialization sequence
 
 For a newly instantiated subtree with three direct children, tree-entry callbacks run parent-first and ready callbacks run child-first:
 
@@ -588,7 +588,7 @@ Player._ready()
 
 This illustrates ordinary synchronous callbacks in the displayed sibling order. Nested subtrees introduce their own traversal, and an awaited operation inside a child `_ready()` need not be complete when the parent's `_ready()` runs. See the [Node API](https://docs.godotengine.org/en/stable/classes/class_node.html).
 
-### 2.10.2 — The sibling initialization problem
+### 2.10.2 - The sibling initialization problem
 
 HealthComponent sets current health in `_ready()`. The HealthBar from Section 2.9 reads it in its own `_ready()`. If the bar runs first, its initial display can be incorrect because the health component has not yet initialized and does not emit an initialization notification.
 
@@ -598,7 +598,7 @@ HealthComponent sets current health in `_ready()`. The HealthBar from Section 2.
 | Bar reads first | 0 / 100 until another notification |
 | Root binds after both initialize | 100 / 100 regardless of sibling order |
 
-### 2.10.3 — Explicit integration
+### 2.10.3 - Explicit integration
 
 Separate local initialization from cross-component binding. Replace the earlier bar implementation with this version:
 
@@ -640,7 +640,7 @@ This works because both child components have completed synchronous ready initia
 | Local initialization | Establish valid internal state |
 | Integration | Connect and synchronize relationships |
 
-### 2.10.4 — Dynamic scene creation
+### 2.10.4 - Dynamic scene creation
 
 ```gdscript
 const ENEMY_SCENE := preload("res://enemy/enemy.tscn")
@@ -653,11 +653,11 @@ func spawn_enemy(target: Node2D) -> void:
 
 Adjust the scene path to the actual project. Instantiation, configuration, and tree entry occur in that order. `@onready` references are not yet initialized immediately after instantiation; a pre-tree configuration method must not assume that they are.
 
-### 2.10.5 — Reuse and reparenting
+### 2.10.5 - Reuse and reparenting
 
 Removing a node from the tree does not free it. `_ready()` normally runs only once per instance; `request_ready()` requests another ready callback on the next entry and does not automatically apply to descendants. Reusable entities often need explicit activation, deactivation and reset methods instead. A pool may need to reset collisions, timers, effects, subscriptions and movement in addition to visibility. Hiding a node alone does not disable physics or processing.
 
-## 2.11 — Coordinating processing and execution order
+## 2.11 - Coordinating processing and execution order
 
 Three approaches can coexist:
 
@@ -676,11 +676,11 @@ func _physics_process(delta: float) -> void:
 
 The animation method is illustrative. The important property is that the order is visible in one place. A turn-based system might instead call `resolve_turn()` on actors and then evaluate the encounter outcome.
 
-### 2.11.1 — Process priorities
+### 2.11.1 - Process priorities
 
 Godot's Node API provides `process_priority` and, in current Godot 4 versions, `process_physics_priority`. Lower values run first in the respective processing context. Check the API for the installed minor version. Priorities are useful for integrating independent callbacks, but a chain of numeric priorities for input, movement, collision and animation can conceal an important gameplay rule. Explicit orchestration is often easier to trace.
 
-### 2.11.2 — Preventing competing state writers
+### 2.11.2 - Preventing competing state writers
 
 If MovementComponent, DashComponent and KnockbackComponent independently write `body.velocity`, one can overwrite another or cause repeated movement within a physics tick. Instead, define a locomotion authority that resolves intent and modifiers.
 
@@ -692,7 +692,7 @@ Knockback ────────┘
 
 For instance, an explicit policy might give knockback precedence over dash, and dash precedence over ordinary movement. Another game might combine knockback and input. Neither policy is universal. The important thing is to choose and implement it deliberately rather than letting tree order determine gameplay.
 
-## 2.12 — Scene inheritance versus scene composition
+## 2.12 - Scene inheritance versus scene composition
 
 Script inheritance uses `extends`; scene inheritance derives a scene from another PackedScene and permits supported overrides and additions. They are distinct tools.
 
@@ -721,7 +721,7 @@ A shared stable structure can justify scene inheritance. Deep inheritance chains
 
 These approaches complement one another. An inherited scene can include composed components configured with Resources.
 
-## 2.13 — Choosing where functionality should live
+## 2.13 - Choosing where functionality should live
 
 Consider poison: it is a feature spanning several responsibilities rather than necessarily one script.
 
@@ -747,7 +747,7 @@ This keeps health independent of the growing list of effects that can influence 
 
 Use entity-owned objects for entity state, components for reusable capabilities, Resources or strategies for interchangeable rules, coordinators for related behavior, gameplay systems for cross-entity rules, session state for playthrough persistence, and application services for application-wide concerns. These are starting points, not rigid categories.
 
-## 2.14 — Making components configurable and difficult to misuse
+## 2.14 - Making components configurable and difficult to misuse
 
 ### Typed exports and editor warnings
 
@@ -808,7 +808,7 @@ This only disables `_process()`, not timers, physics callbacks, or direct calls.
 
 Not every component needs a formal document; types, names, comments and tests can communicate the same facts. See [Running code in the editor](https://docs.godotengine.org/en/stable/tutorials/plugins/running_code_in_the_editor.html).
 
-## 2.15 — Organizing scenes and component files
+## 2.15 - Organizing scenes and component files
 
 Grouping all files by type can work for small games, but feature-oriented organization keeps related scenes, scripts and assets close together.
 
@@ -835,7 +835,7 @@ res://
 
 Keep player-specific behavior beside Player until actual reuse justifies promoting it to shared code. Filesystem organization should reflect existing boundaries rather than hypothetical future libraries. Godot does not require one project structure; see [Project organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/project_organization.html). Part 9 will explore application-level organization.
 
-## 2.16 — When components become counterproductive
+## 2.16 - When components become counterproductive
 
 A simple projectile may only need a small script:
 
@@ -861,7 +861,7 @@ Warning signs include scripts that mostly forward calls, changes that touch many
 4. Extract it while preserving behavior.
 5. Verify that the result is easier to change, understand or reuse.
 
-## 2.17 — Case study: evolving a player entity
+## 2.17 - Case study: evolving a player entity
 
 | Stage | Architectural pressure | Resulting decision |
 | --- | --- | --- |
@@ -873,7 +873,7 @@ Warning signs include scripts that mostly forward calls, changes that touch many
 
 Stage 5 is not superior to Stage 1 for a game with Stage 1 requirements. Designing for extensibility means retaining understandable boundaries and making changes possible, not implementing every future variation now.
 
-## 2.18 — Component architecture decision reference
+## 2.18 - Component architecture decision reference
 
 | Question | Suggested starting point |
 | --- | --- |
@@ -896,9 +896,9 @@ Stage 5 is not superior to Stage 1 for a game with Stage 1 requirements. Designi
 | Resolve competing behaviors | Coordinating policy |
 | Control important ordering | Explicit orchestration |
 
-## 2.19 — Practical exercises
+## 2.19 - Practical exercises
 
-### Exercise A — Reusable character components
+### Exercise A - Reusable character components
 
 Build a player, chasing enemy and destructible crate. Use the same health implementation across all three and movement implementation for both characters. Give each entity its own death response. Do not add an ECS or global manager.
 
@@ -911,13 +911,13 @@ Acceptance criteria:
 - References are explicit and reusable scenes do not assume `/root/Main` paths.
 - A fourth damageable entity can be added without changing existing health rules.
 
-### Exercise B — Initialization and dependency experiment
+### Exercise B - Initialization and dependency experiment
 
 Use the initial HealthBar from Section 2.9, reorder it relative to HealthComponent, and observe the first displayed value. Then implement root-controlled binding from Section 2.10.
 
 Acceptance criteria: reproduce the initialization problem; explain why it occurs; make the first display correct regardless of sibling order; verify that later damage updates the bar.
 
-### Exercise C — Competing movement capabilities
+### Exercise C - Competing movement capabilities
 
 Add ordinary movement, dash and knockback to a character. Initially allow each to write velocity independently. Observe conflicts, then establish one locomotion policy that resolves them. Avoid introducing a general ability framework.
 
@@ -935,7 +935,7 @@ Acceptance criteria: reproduce an overwrite conflict; describe intended preceden
 
 </details>
 
-## 2.20 — Chapter summary
+## 2.20 - Chapter summary
 
 | Principle | Practical implication |
 | --- | --- |
@@ -954,7 +954,7 @@ Acceptance criteria: reproduce an overwrite conflict; describe intended preceden
 
 Component architecture does not eliminate complexity. It gives you ways to organize complexity that already exists.
 
-## 2.21 — Chapter references
+## 2.21 - Chapter references
 
 ### Official Godot documentation
 
@@ -962,21 +962,21 @@ Component architecture does not eliminate complexity. It gives you ways to organ
 - [Nodes and scenes](https://docs.godotengine.org/en/stable/getting_started/step_by_step/nodes_and_scenes.html)
 - [When to use scenes versus scripts](https://docs.godotengine.org/en/stable/tutorials/best_practices/scenes_versus_scripts.html)
 - [Node alternatives](https://docs.godotengine.org/en/stable/tutorials/best_practices/node_alternatives.html)
-- [Node API](https://docs.godotengine.org/en/stable/classes/class_node.html) — lifecycle, processing, ownership and configuration warnings.
+- [Node API](https://docs.godotengine.org/en/stable/classes/class_node.html) - lifecycle, processing, ownership and configuration warnings.
 - [SceneTree API](https://docs.godotengine.org/en/stable/classes/class_scenetree.html)
 - [Scene unique nodes](https://docs.godotengine.org/en/stable/tutorials/scripting/scene_unique_nodes.html)
 - [GDScript exported properties](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_exports.html)
 - [Running code in the editor](https://docs.godotengine.org/en/stable/tutorials/plugins/running_code_in_the_editor.html)
 - [Project organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/project_organization.html)
-- [Object API](https://docs.godotengine.org/en/stable/classes/class_object.html) — signal connection flags and deferred calls.
+- [Object API](https://docs.godotengine.org/en/stable/classes/class_object.html) - signal connection flags and deferred calls.
 - [CharacterBody2D API](https://docs.godotengine.org/en/stable/classes/class_characterbody2d.html)
 
 ### Game architecture literature
 
-- Robert Nystrom — [Component](https://gameprogrammingpatterns.com/component.html), [Update Method](https://gameprogrammingpatterns.com/update-method.html), [Command](https://gameprogrammingpatterns.com/command.html), and [Observer](https://gameprogrammingpatterns.com/observer.html).
-- GDQuest — [Design Patterns in Godot](https://www.gdquest.com/library/design_patterns_intro/).
-- Martin Fowler — [Inversion of Control Containers and the Dependency Injection Pattern](https://martinfowler.com/articles/injection.html).
-- Gamma, Helm, Johnson and Vlissides — *Design Patterns: Elements of Reusable Object-Oriented Software* (1994), particularly Composite, Mediator, Facade and Strategy.
+- Robert Nystrom - [Component](https://gameprogrammingpatterns.com/component.html), [Update Method](https://gameprogrammingpatterns.com/update-method.html), [Command](https://gameprogrammingpatterns.com/command.html), and [Observer](https://gameprogrammingpatterns.com/observer.html).
+- GDQuest - [Design Patterns in Godot](https://www.gdquest.com/library/design_patterns_intro/).
+- Martin Fowler - [Inversion of Control Containers and the Dependency Injection Pattern](https://martinfowler.com/articles/injection.html).
+- Gamma, Helm, Johnson and Vlissides - *Design Patterns: Elements of Reusable Object-Oriented Software* (1994), particularly Composite, Mediator, Facade and Strategy.
 
 ### Chapter checkpoint
 
