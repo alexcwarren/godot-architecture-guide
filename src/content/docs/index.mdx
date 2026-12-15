@@ -8,9 +8,11 @@ hero:
     - text: Start reading
       link: /godot-architecture-guide/foundations/part-01/
       icon: right-arrow
-    - text: Scene architecture and composition
-      link: /godot-architecture-guide/foundations/part-02/
-      icon: external
+    - text: Browse patterns
+      link: /godot-architecture-guide/appendices/appendix-a/
+      variant: minimal
+    - text: Architectural decision guide
+      link: /godot-architecture-guide/appendices/appendix-b/
       variant: minimal
 ---
 
@@ -20,32 +22,66 @@ Knowing how to implement movement, combat, inventory, or dialogue is different f
 
 The guide applies established software and game programming patterns to Godot's own building blocks rather than translating conventional implementations mechanically into GDScript.
 
+:::note[Initial edition - review draft]
+All ten main chapters and four appendices have been delivered, including the restored versions of Parts 5 and 7. The initial content is complete; handbook-wide consistency review, runtime validation of examples, and reader feedback are still pending. This is a working reference, not a fully validated final edition.
+:::
+
+## Choose a reading path
+
+| Your objective | Start here |
+| --- | --- |
+| Learn game architecture systematically | [Part 1 - Thinking Architecturally](./foundations/part-01/) and continue in order. |
+| Structure reusable scenes and components | [Part 2 - Scene Architecture](./foundations/part-02/) and [Part 3 - Communication](./foundations/part-03/). |
+| Find a pattern for a specific problem | [Appendix A - Design Pattern Quick Reference](./appendices/appendix-a/). |
+| Make a concrete architectural decision | [Appendix B - Architectural Decision Guide](./appendices/appendix-b/). |
+| Build an interconnected gameplay feature | [Part 8 - Gameplay System Architecture](./building-games/part-08/). |
+| Organize a complete game application | [Part 9 - Application-Level Architecture](./building-games/part-09/). |
+| Understand unfamiliar terminology | [Appendix C - Godot Architecture Glossary](./appendices/appendix-c/). |
+| Evaluate or improve an existing implementation | [Appendix D - Architectural Review Checklists](./appendices/appendix-d/) and [Part 10 - Scaling, Testing and Evolving Architecture](./building-games/part-10/). |
+
 ## Contents
 
 ### Volume I - Foundations
 
-| Part | Subject | Status |
+Establish the architectural mental model.
+
+| Part | Chapter | Focus |
 | --- | --- | --- |
-| 1 | [Thinking Architecturally in Godot](./foundations/part-01/) | Review draft |
-| 2 | [Scene Architecture and Composition](./foundations/part-02/) | Review draft |
-| 3 | Communication and Dependencies | Planned |
-| 4 | Data and State Architecture | Planned |
+| 1 | [Thinking Architecturally in Godot](./foundations/part-01/) | Engine building blocks, composition, coupling, state ownership and lifetimes. |
+| 2 | [Scene Architecture and Composition](./foundations/part-02/) | Reusable entities, components, dependency injection and initialization. |
+| 3 | [Communication and Dependencies](./foundations/part-03/) | Direct calls, signals, mediators, event buses and temporal coupling. |
+| 4 | [Data and State Architecture](./foundations/part-04/) | Resources, runtime models, persistent identity, serialization and migrations. |
 
 ### Volume II - Design Patterns
 
-| Part | Subject | Status |
+Choose and combine patterns to solve recurring gameplay and simulation problems.
+
+| Part | Chapter | Focus |
 | --- | --- | --- |
-| 5 | Behavioral Patterns | Planned |
-| 6 | Creational and Structural Patterns | Planned |
-| 7 | Game-Specific Architectural Patterns | Planned |
+| 5 | [Behavioral Patterns](./design-patterns/part-05/) | State machines, Strategy, Command, behavior trees and utility AI. |
+| 6 | [Creational and Structural Patterns](./design-patterns/part-06/) | Factories, builders, pooling, adapters, decorators and other structural patterns. |
+| 7 | [Game-Specific Architectural Patterns](./design-patterns/part-07/) | Simulation loops, spatial partitioning, ECS, effects and performance-oriented patterns. |
 
 ### Volume III - Building Complete Games
 
-| Part | Subject | Status |
+Integrate gameplay systems into a maintainable application and evolve it safely.
+
+| Part | Chapter | Focus |
 | --- | --- | --- |
-| 8 | Gameplay System Architecture | Planned |
-| 9 | Application-Level Architecture | Planned |
-| 10 | Scaling, Testing and Evolving Architecture | Planned |
+| 8 | [Gameplay System Architecture](./building-games/part-08/) | Combat, inventory, abilities, interactions, dialogue, quests, NPCs and reactive UI. |
+| 9 | [Application-Level Architecture](./building-games/part-09/) | Modules, sessions, scene transitions, application services and persistence workflows. |
+| 10 | [Scaling, Testing and Evolving Architecture](./building-games/part-10/) | Testing, debugging, profiling, refactoring and evolving a prototype into a complete game. |
+
+### Appendices - Practical reference
+
+Use these resources during active development without rereading entire chapters.
+
+| Appendix | Reference | Purpose |
+| --- | --- | --- |
+| A | [Design Pattern Quick Reference](./appendices/appendix-a/) | Find patterns by the problem they solve. |
+| B | [Architectural Decision Guide](./appendices/appendix-b/) | Choose implementation types, ownership, communication and architectural boundaries. |
+| C | [Godot Architecture Glossary](./appendices/appendix-c/) | Clarify Godot-specific and general architectural terminology. |
+| D | [Architectural Review Checklists](./appendices/appendix-d/) | Review scripts, scenes, systems, persistence, performance and readiness. |
 
 ## How to use this guide
 
@@ -66,6 +102,8 @@ The [official Godot documentation](https://docs.godotengine.org/en/stable/) is t
 
 Engine behavior, established pattern theory, and synthesized architectural recommendations are distinguished throughout the handbook. Examples are illustrative unless explicitly identified as runtime-tested.
 
-:::note[Development status]
-This handbook is being developed and reviewed incrementally. Published chapters are review drafts, not a claim that every example has been tested in a complete Godot project. Planned chapters are listed for orientation and will become available as they are written.
-:::
+## Review and refinement
+
+The next stage is to read, apply and validate the material. When reviewing a chapter, record its section number, what worked, what was unclear, missing coverage, and any discrepancies observed when running the examples. Distinguish an engine behavior that can be verified from an architectural recommendation that depends on project requirements.
+
+The objective is a reliable practical reference, not architectural perfection. Prefer the simplest design that preserves the game's rules and supports its actual requirements.
