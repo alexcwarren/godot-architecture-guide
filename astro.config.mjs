@@ -32,6 +32,7 @@ export default defineConfig({
 					label: 'Volume III - Building Complete Games',
 					items: [
 						{ slug: 'building-games/part-08' },
+						{ slug: 'building-games/part-09' },
 					],
 				},
 				{

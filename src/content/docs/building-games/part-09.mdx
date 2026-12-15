@@ -1,0 +1,1170 @@
+---
+title: "Part 9 - Application-Level Architecture"
+description: "Organize a complete Godot 4 game around feature modules, composition roots, session lifetimes, scene transitions, persistent services, save workflows and platform boundaries."
+sidebar:
+  order: 9
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+**Volume III - Building Complete Games · Review draft · Godot 4 / GDScript**
+
+Part 8 examined individual gameplay systems. This chapter examines the application that contains them. A working inventory, combat system and dialogue system do not automatically form a game that can start a new campaign, return to its menu, load a save, change levels, pause and resume without leaving stale references or duplicated state behind.
+
+Application architecture establishes the boundaries within which gameplay systems operate. Its purpose is not to create a collection of managers; it is to make the lifetime, ownership, dependencies and major workflows of the entire game understandable.
+
+:::note[Example conventions]
+Each named class belongs in its own script. Examples are independent unless explicitly identified as part of the laboratory in Section 9.22. The examples target Godot 4, with Godot 4.5 or newer recommended for the documented scene-change completion signal. Code is illustrative and has not been run in Godot. Architectural recommendations are synthesized guidance rather than engine requirements.
+:::
+
+## 9.1 - The game as an application
+
+Imagine that a player reaches a village, collects a key, enters a dungeon, saves, returns to the title screen and starts a new campaign. The dungeon may disappear, but the key should survive the level transition. It must not survive into the new campaign. The player's volume setting should survive both. The old dungeon's enemies should not continue processing after departure.
+
+These requirements concern different lifetimes, not just different scripts.
+
+| Concern | Authority | Lifetime |
+|---|---|---|
+| Volume preference | Settings service | Application and disk |
+| Current campaign inventory | Session model | Playthrough |
+| Dungeon encounter | Level controller | Loaded level |
+| Enemy movement | Enemy scene | Entity |
+| Transition animation | Application shell | Transition operation |
+| Save data | Save repository | Disk, independent of running session |
+
+Part 1 introduced these scopes. The application must now explicitly establish and dismantle them.
+
+A useful architecture answers four questions for every major subsystem: who constructs it, who can access it, who owns its state, and who disposes of it? If the answer to all four is simply an Autoload called GameManager, investigate whether the responsibilities are genuinely related.
+
+## 9.2 - Choosing an application structure
+
+There are several reasonable starting architectures. The correct choice depends on what must survive a transition.
+
+| Structure | Typical game | Transition mechanism |
+|---|---|---|
+| Replace the current scene | Arcade game, short levels | SceneTree scene-change methods |
+| Persistent shell with replaceable screens | Menu-heavy game, card game | Replace a child of Main |
+| Persistent session with replaceable worlds | RPG, adventure | Replace a world beneath a session |
+| Streamed world | Large continuous environment | Load and unload regions independently |
+
+A small puzzle game may simply replace the active scene and store a high score separately. An RPG typically needs a longer-lived campaign model. A card game might retain an encounter model while swapping between the board and reward screens.
+
+The following is a useful starting structure for a single-player adventure:
+
+```text
+root (Window)
+├── Settings              [optional Autoload]
+└── Main                  [application shell]
+    ├── ScreenHost        [title or other screen]
+    ├── SessionHost       [zero or one active GameSession]
+    │   └── GameSession
+    │       ├── WorldHost [zero or one active level]
+    │       └── HUD
+    └── TransitionUI      [CanvasLayer / Control]
+```
+
+A RefCounted campaign model can be held by GameSession without being represented as a child Node. The tree is a lifetime and presentation structure, not a diagram of every object in memory.
+
+Godot's [scene organization guidance](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html) describes a persistent main scene with separate world and GUI branches. The arrangement above is an adaptation that adds an explicit session boundary.
+
+## 9.3 - Feature-oriented project organization
+
+At scale, the filesystem should help you locate a feature, not merely classify file extensions. Grouping everything by script, scene and texture becomes inconvenient when a change to a single feature spans several directories.
+
+```text
+res://
+├── app/
+│   ├── main.tscn
+│   ├── main.gd
+│   ├── session/
+│   └── transitions/
+├── features/
+│   ├── combat/
+│   │   ├── damage_resolver.gd
+│   │   ├── hitbox.tscn
+│   │   └── hitbox.gd
+│   ├── inventory/
+│   │   ├── inventory_model.gd
+│   │   ├── item_definition.gd
+│   │   └── inventory_panel.tscn
+│   ├── dialogue/
+│   └── quests/
+├── actors/
+│   ├── player/
+│   └── npc/
+├── worlds/
+│   ├── village/
+│   └── dungeon/
+├── content/
+│   ├── items/
+│   └── conversations/
+├── infrastructure/
+│   ├── persistence/
+│   └── platform/
+├── shared/
+├── addons/
+└── tests/
+```
+
+This structure is a suggestion, not a template to generate before gameplay exists. Start with app, one feature and one world. Introduce folders when there is something meaningful to group.
+
+### Feature code versus content
+
+An item definition script expresses what an item is. Individual sword and potion assets are authored content. Co-locating them is reasonable when the project is small; a dedicated content tree becomes useful when designers manage hundreds of assets. Keep feature-specific textures near their scenes unless a shared asset library offers an actual benefit.
+
+### Moving files
+
+Use the Godot editor for resource moves where practical, inspect the version-control diff, and run affected scenes afterward. Engine resource identifiers help resolve asset references, but arbitrary strings containing paths in your scripts or save files may still need updating. Commit relevant Godot UID sidecar files generated by your engine version; do not commit the generated `.godot/` cache.
+
+See [Project organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/project_organization.html) for engine-specific conventions.
+
+## 9.4 - Modular architecture and public boundaries
+
+A module is a cohesive portion of the game with a meaningful public contract. It need not be a separate executable, package or add-on. A modular monolith is a single application with controlled internal dependencies.
+
+An inventory module might expose `try_add()`, `try_remove()`, `get_quantity()` and a `changed` signal. It might internally use stacks, slot indices and capacity rules. Its clients should not need to modify the dictionary that implements those rules.
+
+```text
+Quest module ──────┐
+Shop module ───────┼──> Inventory public contract
+Inventory UI ──────┘             │
+                                 ▼
+                          Internal storage
+```
+
+The inventory must not import the shop scene merely because shopping uses inventory. The dependency should point from the consumer toward the capability it requires.
+
+GDScript's `class_name` makes classes broadly accessible; folders do not enforce privacy. Use naming conventions, focused interfaces, code review and dependency checks to maintain module boundaries. A `shared/` folder should contain genuinely shared concepts, not whatever was difficult to categorize.
+
+:::tip
+A useful test of a module boundary is whether you can replace the module's internal representation without rewriting its clients. Changing from a dictionary inventory to slots should not require editing the quest UI if the public operations still honor their contracts.
+:::
+
+## 9.5 - Layered architecture without enterprise boilerplate
+
+Feature organization and layers solve different problems. A feature answers what capability code belongs to. A layer answers what kind of responsibility it performs.
+
+| Layer | Godot examples |
+|---|---|
+| Presentation | Control scenes, animation, input adapter |
+| Application | Session commands, encounter coordination, transition workflow |
+| Domain | Inventory rules, quest progression, card resolution |
+| Infrastructure | FileAccess, platform SDK, external data adapters |
+
+A practical dependency-inverted arrangement is:
+
+```text
+Presentation ──> Application ──> Domain
+                      │
+                      ▼
+                 Save contract <── File adapter
+
+Composition root constructs and connects these objects.
+```
+
+Martin Fowler's [Presentation Domain Data Layering](https://martinfowler.com/bliki/PresentationDomainDataLayering.html) describes a related separation of concerns. The diagram here deliberately uses an application-level persistence contract so that domain rules do not need to know the storage format. This is one possible dependency direction, not a universal requirement.
+
+For instance, a card rule that checks available energy can be a RefCounted model. A character movement rule may reasonably live in a CharacterBody2D script because it fundamentally involves physics. Engine independence is useful when it buys testability or portability; it should not require recreating Godot's physics in a second domain model.
+
+## 9.6 - Ports, adapters and dependency direction
+
+A port is a contract through which a subsystem requests a capability. An adapter implements that contract using a particular technology. This is a useful form of dependency inversion from Part 3.
+
+Consider a game that writes achievements to a storefront SDK. If every quest calls that SDK directly, it becomes harder to test quests or support another storefront. Instead define a small achievement reporting contract.
+
+```gdscript title="achievement_port.gd"
+class_name AchievementPort
+extends RefCounted
+
+func unlock(_achievement_id: StringName) -> void:
+    push_error("AchievementPort.unlock must be implemented")
+```
+
+```gdscript title="recording_achievement_port.gd"
+class_name RecordingAchievementPort
+extends AchievementPort
+
+var unlocked: Array[StringName] = []
+
+func unlock(achievement_id: StringName) -> void:
+    if not unlocked.has(achievement_id):
+        unlocked.append(achievement_id)
+```
+
+A real platform adapter can implement the same operation. A session coordinator calls the injected port once an achievement condition has committed. The domain owns the condition; the adapter owns SDK interaction. The recording implementation is a test double, not permanent achievement persistence.
+
+Do not wrap every engine class behind an interface. Wrap the boundary where implementation substitution, isolation or error handling is actually valuable.
+
+## 9.7 - Composition roots and startup
+
+The composition root knows which implementations the application uses and how to assemble them. It is allowed to depend on concrete types that ordinary gameplay modules should not need to discover.
+
+A useful startup sequence is:
+
+1. Load and validate application settings.
+2. Construct application services and content catalogs.
+3. Register or validate required content IDs.
+4. Display the title screen.
+5. Construct a session only when starting or loading a game.
+6. Bind the selected world and UI to that session.
+
+Some steps are unnecessary in small games. A composition root may be only a dozen lines of code.
+
+```gdscript title="assembly_example.gd"
+# Illustrative Main script fragment; types belong to your game.
+func start_campaign() -> void:
+    var state := CampaignState.new()
+    var session := session_scene.instantiate() as GameSession
+    session.configure(state, save_repository)
+    session_host.add_child(session)
+```
+
+Configure before adding to the tree if child initialization depends on supplied data. If a child requires an already initialized sibling, perform integration from their parent after both are ready, as discussed in Part 2.
+
+An important property of this arrangement is that no inventory model needs to know which title screen launched it.
+
+## 9.8 - Application services and Autoload policy
+
+Application services provide capabilities that are available across screens or sessions. Autoload is one way to make a service available; a persistent Main node can also own one.
+
+| Candidate | Reasonable default |
+|---|---|
+| Settings | Application service |
+| Save repository | Application-owned object |
+| Audio mixing preferences | Application service |
+| Background music continuity | Persistent audio node if needed |
+| Campaign inventory | Session-owned model |
+| Current enemy | World/entity-owned node |
+| Damage formula | Static function or injected strategy |
+| Content catalog | Shared read-only application object |
+
+Godot [Autoloads](https://docs.godotengine.org/en/stable/tutorials/scripting/singletons_autoload.html) are inserted near the root of the tree and remain available when the active scene changes. They do not enforce unique instantiation. More importantly, they do not automatically reset when a player starts another game.
+
+Avoid a global ResetAllManagers operation if the state can instead be destroyed by ending a session. A new instance is easier to reason about than a reset method that must anticipate every field added in the future.
+
+If multiple Autoloads depend on each other, their initialization order becomes another architectural contract. Prefer explicit startup from Main over a chain of `_ready()` methods that implicitly rely on project settings order.
+
+## 9.9 - The game session as a lifetime boundary
+
+A session represents one active playthrough, match, run or campaign. It is not the same as the application and need not be the same as the current level.
+
+```text
+Application starts
+  Title screen
+    New game ──> Session A ──> Village ──> Dungeon
+    Return to title ──> Session A disposed
+    Load game ──> Session B reconstructed from snapshot
+Application exits
+```
+
+Session A and Session B should be independent even if they represent the same save slot. Runtime references from A must not leak into B.
+
+The session can own the campaign model, session event bus, quest state, random generators, and current world controller. Services that access disk can be injected from the application rather than recreated per session.
+
+### Teardown responsibilities
+
+Ending a session should stop new gameplay commands, invalidate pending operations, disconnect observers that outlive it, free scene-owned nodes, and release references to session models. If a background operation is still running, its result must not be applied to a later session. Reference-counted objects survive while references remain; freeing their associated nodes does not guarantee immediate model disposal.
+
+A robust teardown is easiest when ownership is already clear. It should not require searching the entire scene tree for everything that might belong to a campaign.
+
+## 9.10 - World state versus the loaded world
+
+A world scene is a representation of a location currently being simulated or presented. Persistent world state may describe locations that do not have active nodes at all.
+
+Consider an unlocked door. The physical door scene owns its collision and animation, but the campaign model may own the fact that `archive_gate` is unlocked. When the village is revisited, a new door node reads that fact and presents the correct state.
+
+```gdscript title="persistent_door_view.gd"
+class_name PersistentDoorView
+extends Node2D
+
+@export var door_id: StringName
+@export var collision: CollisionShape2D
+
+func apply_unlocked(unlocked: bool) -> void:
+    collision.set_deferred("disabled", unlocked)
+    # Update the visual representation here as well.
+```
+
+This script is a view operation, not a key-consumption rule. A gameplay command validates the key and changes the persistent state; the view receives the result. Deferring a collision-shape property change is appropriate when the change originates in a physics callback.
+
+There are also facts that should not persist: a cosmetic particle, the last animation frame, or a transient bullet. Define a persistence policy for each category of state instead of saving all Nodes indiscriminately.
+
+## 9.11 - Scene transitions using SceneTree
+
+For simple screen replacement, use Godot's built-in scene switching. It already handles removing the current scene and installing the next one.
+
+```gdscript title="scene_navigation.gd"
+extends Node
+
+func go_to_menu() -> Error:
+    return get_tree().change_scene_to_file("res://app/menu.tscn")
+```
+
+If this script belongs to the scene being replaced, do not expect it to continue operating after the switch. A persistent coordinator can observe completion instead.
+
+```gdscript title="persistent_navigator.gd"
+# Attach to a node that survives scene changes, such as an Autoload.
+extends Node
+
+func open_scene(scene: PackedScene) -> Error:
+    var tree := get_tree()
+    var result := tree.change_scene_to_packed(scene)
+    if result != OK:
+        return result
+    await tree.scene_changed
+    return OK
+```
+
+The [SceneTree reference](https://docs.godotengine.org/en/stable/classes/class_scenetree.html) documents the transition gap and the completion signal. Check the reference corresponding to your installed minor version. During a transition, the old scene is detached and the replacement is installed later; callers should not immediately assume `current_scene` points to the new scene.
+
+When this API replaces Main itself, everything beneath Main is subject to destruction. Use a child replacement approach if Main must survive.
+
+## 9.12 - Persistent shell and manual scene replacement
+
+A persistent shell owns one or more dedicated scene hosts. This makes it possible to replace a level without replacing the HUD or campaign model.
+
+```text
+GameSession
+├── HUD                stays alive
+└── WorldHost
+    └── Village        replaced by Dungeon
+```
+
+A minimal host can expose a replacement operation:
+
+```gdscript title="world_host.gd"
+class_name WorldHost
+extends Node
+
+var _active: Node
+
+func replace_with(next_world: Node) -> void:
+    # Contract: next_world is detached and configured.
+    if is_instance_valid(_active):
+        remove_child(_active)
+        _active.queue_free()
+    _active = next_world
+    add_child(_active)
+```
+
+Use this operation at a safe point in the main thread, not while physics queries or scene-tree traversal forbid structural changes. If a world requests travel from its own callback, defer the coordinator's replacement operation. Removing the old world immediately prevents it from continuing as a child of the host while its queued destruction is pending.
+
+This simple host assumes the new world has already passed validation. For a large game, distinguish loading, configuration, activation and failure recovery. Do not remove the old world simply because a new resource path was requested; verify that the destination can be constructed first.
+
+## 9.13 - Transition orchestration and concurrency
+
+A transition is an application workflow, not merely a call to instantiate a scene. It may freeze input, fade the screen, load assets, restore persistent facts, place the player, and release control.
+
+```text
+IDLE -> PREPARING -> LOADING -> ACTIVATING -> IDLE
+           |            |
+           +------------+----> FAILED -> IDLE
+```
+
+The workflow should define what happens when another transition is requested while one is active. Common policies are reject, queue one destination, or supersede a pending request. Rejecting is easiest to implement and reason about.
+
+```gdscript title="transition_gate.gd"
+class_name TransitionGate
+extends RefCounted
+
+var _generation: int = 0
+var _busy: bool = false
+
+func begin() -> int:
+    if _busy:
+        return -1
+    _generation += 1
+    _busy = true
+    return _generation
+
+func is_current(ticket: int) -> bool:
+    return _busy and ticket == _generation
+
+func finish(ticket: int) -> void:
+    if is_current(ticket):
+        _busy = false
+
+func invalidate() -> void:
+    _generation += 1
+    _busy = false
+```
+
+The ticket identifies which operation is allowed to commit. A persistent coordinator checks it after an asynchronous wait, and invalidates it when ending the session. Invalidating a ticket does not actually cancel resource loading or a worker task; it only prevents an obsolete result from being accepted.
+
+Be deliberate about when the destination becomes authoritative. If a loading failure occurs before activation, the old world can remain active. If a failure occurs after commit, recovering the old world requires a separate rollback or recovery design.
+
+## 9.14 - Background loading and loading screens
+
+For large scenes, synchronous loading can block presentation. Godot provides threaded resource-loading APIs to separate loading work from the main thread. The [background loading guide](https://docs.godotengine.org/en/stable/tutorials/io/background_loading.html) explains the supported request, status and retrieval sequence.
+
+```gdscript title="packed_scene_loader.gd"
+class_name PackedSceneLoader
+extends Node
+
+func load_scene(path: String) -> PackedScene:
+    var error := ResourceLoader.load_threaded_request(path, "PackedScene")
+    if error != OK:
+        return null
+
+    while true:
+        var status := ResourceLoader.load_threaded_get_status(path)
+        match status:
+            ResourceLoader.THREAD_LOAD_LOADED:
+                return ResourceLoader.load_threaded_get(path) as PackedScene
+            ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+                await get_tree().process_frame
+            _:
+                return null
+```
+
+This illustrative loader assumes its node remains in the tree and only one caller requests a given path at a time. A real service should consolidate duplicate requests and communicate progress and failures. A caller must still validate its transition ticket after awaiting this method.
+
+Retrieving a resource before loading completes may block. Loading a PackedScene is also different from instantiating and activating thousands of Nodes. A loading screen may remain smooth during resource loading but still hitch during scene construction. Measure both phases before choosing a more complicated solution.
+
+## 9.15 - Screen navigation, input modes and pause
+
+Application navigation concerns screens and overlays rather than NPC or combat states. A game may have a title screen, settings screen, gameplay screen and pause overlay. A stack is useful if the user needs to return to the previous screen; a single explicit current screen is sufficient otherwise.
+
+Keep application mode separate from gameplay mode. A player may be in combat while the application is paused. Do not create a single enum containing every combination of menu, attack, quest and dialogue state.
+
+Godot's [process modes and pause facilities](https://docs.godotengine.org/en/stable/tutorials/scripting/pausing_games.html) support stopping ordinary gameplay callbacks while allowing a pause menu to remain active.
+
+```gdscript title="pause_overlay.gd"
+extends Control
+
+func _ready() -> void:
+    process_mode = Node.PROCESS_MODE_ALWAYS
+    hide()
+
+func open_pause() -> void:
+    get_tree().paused = true
+    show()
+
+func close_pause() -> void:
+    hide()
+    get_tree().paused = false
+```
+
+This assumes the overlay is the sole pause owner. If dialogue, menus and transitions can all request a pause, centralize that policy and track the reasons; closing one overlay must not accidentally resume a game still blocked by another.
+
+:::caution
+Pause is not a transaction lock. Direct method calls and signal handlers can still mutate state even when ordinary processing is paused. Commands that must be blocked during a transition or menu state should validate that policy explicitly.
+:::
+
+Input routing deserves similar attention. Use Control input handling for UI, and `_unhandled_input()` for gameplay actions that should occur only when the UI has not consumed the event. Polling the Input singleton still observes action state independently of GUI event consumption, so disable or gate polling while gameplay input is blocked.
+
+## 9.16 - Settings, profiles and application persistence
+
+Settings and saves are different products. Settings describe how the application should operate; saves describe a playthrough. A player should be able to delete a campaign without resetting audio volume or input bindings. Conversely, changing the difficulty of an existing campaign may be a gameplay operation rather than an application preference.
+
+For small settings files, Godot's [ConfigFile](https://docs.godotengine.org/en/stable/classes/class_configfile.html) supports section-based storage of Variant values.
+
+```gdscript title="audio_preferences.gd"
+class_name AudioPreferences
+extends RefCounted
+
+const PATH := "user://settings.cfg"
+var master_volume: float = 1.0
+
+func load_preferences() -> Error:
+    var config := ConfigFile.new()
+    var error := config.load(PATH)
+    if error != OK:
+        return error
+    var raw: Variant = config.get_value("audio", "master", 1.0)
+    if not (raw is float or raw is int):
+        return ERR_INVALID_DATA
+    if not is_finite(float(raw)):
+        return ERR_INVALID_DATA
+    master_volume = clampf(float(raw), 0.0, 1.0)
+    return OK
+
+func save_preferences() -> Error:
+    var config := ConfigFile.new()
+    config.set_value("audio", "master", master_volume)
+    return config.save(PATH)
+```
+
+This example owns the complete settings file. In a larger application, one settings repository should write all sections together or preserve unrelated sections during updates. Independent writers saving the same filename can overwrite one another.
+
+An audio adapter can translate linear volume into decibels and apply it to a named AudioServer bus. The settings model should not require the presence of a particular audio bus merely to load a preference.
+
+Define defaults for missing settings, validation for malformed settings, and migrations if stored meanings change. Apply settings after validation. A missing file on first launch is normal; an unreadable or corrupt file is a different condition and may warrant a warning.
+
+## 9.17 - Save/load as an application workflow
+
+Part 4 examined serialization and persistent identity. At application level, saving and loading involve several participants and must coordinate with the current session and world lifecycle.
+
+### Saving
+
+```text
+Save request
+  -> Validate that saving is currently permitted
+  -> Capture coherent snapshot from session
+  -> Encode snapshot using versioned schema
+  -> Write candidate file
+  -> Verify and commit candidate
+  -> Report outcome to UI
+```
+
+The save repository should not determine whether the player is in combat. That belongs to the session's save policy. The repository owns the filesystem operation and reports its outcome.
+
+A save boundary should be chosen deliberately. If opening a door consumes a key, the snapshot must not capture the key after consumption and the door before unlocking. A synchronous snapshot taken at a well-defined command boundary is a good starting point. For asynchronous writes, construct an independent snapshot first; the writer must not traverse mutable gameplay objects while the game changes them.
+
+### Loading
+
+```text
+Load request
+  -> Read bytes from selected slot
+  -> Decode and check schema version
+  -> Migrate older data
+  -> Validate fields and resolve content IDs
+  -> Construct candidate session model
+  -> Prepare candidate world
+  -> Replace active session only after preparation succeeds
+```
+
+A malformed save should not erase the player's current session. Never begin loading by resetting every live manager and then attempting to parse the file. Construct a candidate first and commit only after the prerequisites have succeeded.
+
+Godot's [Saving games guide](https://docs.godotengine.org/en/stable/tutorials/io/saving_games.html) illustrates persistence using group-based discovery and file serialization. That is a useful introductory technique. An explicit session snapshot is often easier to version when persistent facts exist independently of their currently loaded Nodes.
+
+## 9.18 - Save repositories, slots and recovery
+
+A repository provides a boundary between gameplay state and its persistent representation. It can own the naming convention for slots, filesystem paths, format versions and recovery strategy. It need not be an elaborate generic data-access framework.
+
+A reasonable slot layout is:
+
+```text
+user://
+├── settings.cfg
+└── saves/
+    ├── slot_01/
+    │   ├── campaign.json
+    │   └── campaign.previous.json
+    └── slot_02/
+        └── campaign.json
+```
+
+The list of slots can be derived from storage. A separate metadata index can make browsing faster, but then the application must handle inconsistencies between the index and actual saves. Treat a thumbnail as optional presentation data, not proof that a valid save exists.
+
+### Safer writes
+
+A useful baseline is to write a candidate file in the same directory, flush and close it, reopen and validate it, preserve the last known good generation, and then promote the candidate. Check every filesystem operation's result and define what startup should do if interrupted between steps.
+
+Do not assume that renaming a file or calling `flush()` guarantees crash durability on every filesystem and platform. Replacing a file may have different semantics depending on the platform and existing destination. A recovery-aware implementation can maintain multiple numbered generations and select the newest valid committed generation on startup. Test interruptions rather than claiming atomicity from a method name alone.
+
+| Failure | Expected policy |
+|---|---|
+| Disk full while writing | Preserve previous valid save |
+| Malformed candidate | Reject it |
+| Unsupported newer schema | Report incompatibility; do not overwrite |
+| Missing content ID | Apply an explicit migration or reject |
+| Interrupted promotion | Recover using known-good generations |
+| Two simultaneous save requests | Serialize writes or reject the second |
+
+See the [FileAccess](https://docs.godotengine.org/en/stable/classes/class_fileaccess.html) and [DirAccess](https://docs.godotengine.org/en/stable/classes/class_diraccess.html) references for underlying operations. Recovery and durability policies must be designed and tested by the game.
+
+:::caution
+Treat save files as untrusted data. Validate types, bounds, lengths and identifiers before constructing gameplay objects. Do not allow arbitrary scene paths or executable object deserialization from a save file. Resolve identifiers through a known content catalog.
+:::
+
+## 9.19 - Cross-feature workflows and transaction boundaries
+
+A quest reward can involve a quest model, inventory, experience, achievements, UI and persistence. None of these participants necessarily knows how to execute the complete operation. The application layer is a reasonable home for the workflow that coordinates them.
+
+```text
+ClaimReward command
+    -> Quest: check claim eligibility
+    -> Inventory: check whether reward fits
+    -> Experience: check reward validity
+    -> Commit all required gameplay changes
+    -> Publish reward_claimed outcome
+    -> Presentation and achievement adapters react
+```
+
+The important distinction is between mandatory operations and optional reactions. If giving an item is essential to claiming a reward, do not emit a signal and hope an inventory listener is connected. Call the required operation explicitly and handle its outcome. Optional sound, telemetry or animation can react to an already committed outcome.
+
+If the involved models emit synchronous signals while only half of the operation is committed, observers can see intermediate state or make recursive requests. For operations that genuinely need atomic visibility, use a cohesive aggregate, a staged mutation plan, or controlled notification batching. A preflight check is not sufficient when another mutation can occur before the commit.
+
+A transaction in this context means an application-defined consistency boundary. It is not a claim that GDScript objects provide database transactions. Keeping a small operation in one authoritative model is often preferable to building a general transaction manager. The guarded archive in Part 8 demonstrates that option.
+
+## 9.20 - Platform boundaries, exports and build variants
+
+A game may run in the editor, on desktop, on mobile, or in a headless test environment. Application architecture should distinguish platform-specific integration from ordinary gameplay rules.
+
+Typical adapters include achievement reporting, cloud save synchronization, controller prompts, platform-specific input, window management and purchase integration. For example, a mobile view may present touch controls while the same gameplay command is executed by a keyboard-driven desktop view.
+
+Use Godot's feature tags where platform capabilities differ:
+
+```gdscript
+func uses_mobile_layout() -> bool:
+    return OS.has_feature("mobile")
+```
+
+This is only a starting heuristic. Window size and available input devices may be better indicators of layout requirements. Desktop touch devices and mobile devices with controllers demonstrate why platform identity does not completely describe the user experience.
+
+Keep platform checks near an adapter or composition root rather than duplicating them throughout combat and quest scripts. The root can select an appropriate implementation and supply it to the consumers.
+
+### Exported resource access
+
+`res://` identifies project resources and should not be treated as a writable save directory in an exported game. `user://` is intended for application-managed writable data. Godot's import and export pipelines may also transform resource files. Use ResourceLoader for engine resources and explicitly include any non-resource data files needed by the game in export settings.
+
+Dynamic paths deserve an export test. An item or level that can be loaded in the editor may be missing from an export preset that includes only selected resources. A catalog with explicit Resource references can make these dependencies more visible.
+
+See [Exporting projects](https://docs.godotengine.org/en/stable/tutorials/export/exporting_projects.html), [Feature tags](https://docs.godotengine.org/en/stable/tutorials/export/feature_tags.html) and the [filesystem guide](https://docs.godotengine.org/en/stable/tutorials/scripting/filesystem.html).
+
+## 9.21 - Application lifecycle and shutdown
+
+On desktop, the user can request that the window close. On mobile, the application may be suspended or terminated with little opportunity to perform additional work. A good save policy does not rely exclusively on an orderly shutdown.
+
+If a desktop application requires confirmation before quitting, it can disable automatic quit acceptance and handle the window's close notification. A persistent application controller is a natural place for this policy.
+
+```gdscript title="quit_policy.gd"
+extends Node
+
+signal quit_requested
+
+func _ready() -> void:
+    get_tree().auto_accept_quit = false
+
+func _notification(what: int) -> void:
+    if what == NOTIFICATION_WM_CLOSE_REQUEST:
+        quit_requested.emit()
+
+func confirm_quit() -> void:
+    get_tree().quit()
+```
+
+This example reports the request to an application UI; it does not itself save, confirm, or handle mobile suspension. Connect the signal to an appropriate confirmation workflow and decide how to handle repeated requests. A programmatic `quit()` is the final operation, not the beginning of the save workflow.
+
+For mobile, save meaningful checkpoints during play, keep any suspension-time work bounded, and test lifecycle notifications on target devices. Do not rely on a final asynchronous network upload to preserve essential local progress.
+
+The official [Handling quit requests](https://docs.godotengine.org/en/stable/tutorials/inputs/handling_quit_requests.html) guide describes platform behavior and notifications. The application's own policy should specify when saves are required, how failures are surfaced and which operations are abandoned during shutdown.
+
+## 9.22 - Integrated case study: a two-room campaign laboratory
+
+This laboratory demonstrates a complete application lifecycle rather than a complete RPG. It combines a persistent shell, replaceable world scenes, a session model, explicit dependencies, versioned save data, candidate reconstruction and reactive presentation.
+
+### Requirements and boundaries
+
+The player can start a fresh game, collect one key in a village, travel to an archive, unlock its door, save, return to the title screen and load the save. The key and door state persist across travel; a new campaign starts clean. A failed load does not replace the current session. No inventory framework, global event bus, threaded loading, combat or physical movement is needed.
+
+```text
+Main (Node)                      application lifetime
+├── WorldHost (Node)              active room lifetime
+│   └── Village or Archive
+└── UI (Control)                  application lifetime
+    ├── Status (Label)
+    ├── New (Button)
+    ├── Save (Button)
+    ├── Load (Button)
+    └── Title (Button)
+
+Main also owns:
+  LabSaveStore (RefCounted)       application lifetime
+  LabCampaign (RefCounted)        session lifetime or null
+```
+
+For this small laboratory, Main owns the session model directly. There is no GameSession Node because no additional session-scoped nodes require a separate parent. Extract that boundary when adding a session HUD, session-specific event bus or persistent party scene.
+
+### 1. The authoritative campaign
+
+```gdscript title="lab_campaign.gd"
+class_name LabCampaign
+extends RefCounted
+
+signal changed
+
+const VILLAGE: StringName = &"village"
+const ARCHIVE: StringName = &"archive"
+
+var _room: StringName = VILLAGE
+var _key_collected: bool = false
+var _has_key: bool = false
+var _door_open: bool = false
+var _busy: bool = false
+
+func get_room() -> StringName:
+    return _room
+
+func has_key() -> bool:
+    return _has_key
+
+func key_collected() -> bool:
+    return _key_collected
+
+func door_open() -> bool:
+    return _door_open
+
+func collect_key() -> bool:
+    if _busy or _room != VILLAGE or _key_collected:
+        return false
+    _busy = true
+    _key_collected = true
+    _has_key = true
+    changed.emit()
+    _busy = false
+    return true
+
+func unlock_door() -> bool:
+    if _busy or _room != ARCHIVE or not _has_key or _door_open:
+        return false
+    _busy = true
+    _has_key = false
+    _door_open = true
+    changed.emit()
+    _busy = false
+    return true
+
+func travel(destination: StringName) -> bool:
+    if _busy or destination == _room:
+        return false
+    if destination != VILLAGE and destination != ARCHIVE:
+        return false
+    _busy = true
+    _room = destination
+    changed.emit()
+    _busy = false
+    return true
+
+func snapshot() -> Dictionary:
+    return {
+        "version": 1,
+        "room": String(_room),
+        "key_collected": _key_collected,
+        "has_key": _has_key,
+        "door_open": _door_open,
+    }
+
+static func restore(data: Dictionary) -> LabCampaign:
+    # Validate types before conversions. JSON numbers may be floats.
+    var version: Variant = data.get("version")
+    if not (version is int or version is float) or version != 1:
+        return null
+    var room: Variant = data.get("room")
+    if not room is String or room not in ["village", "archive"]:
+        return null
+    for field in ["key_collected", "has_key", "door_open"]:
+        if not data.get(field) is bool:
+            return null
+
+    var collected: bool = data["key_collected"]
+    var possessed: bool = data["has_key"]
+    var opened: bool = data["door_open"]
+    # The one key is either uncollected, possessed, or consumed.
+    if collected != (possessed or opened) or (possessed and opened):
+        return null
+
+    var state := LabCampaign.new()
+    state._room = StringName(room)
+    state._key_collected = collected
+    state._has_key = possessed
+    state._door_open = opened
+    return state
+```
+
+The invariant is stronger than merely requiring nonnegative inventory: the one key cannot exist in the player's possession after it has been consumed, and it cannot be collected twice. Because all three related facts belong to this small model, they can be committed together before notifying observers. A larger inventory system would need its own transfer and reward contracts.
+
+### 2. The disposable save repository
+
+```gdscript title="lab_save_store.gd"
+class_name LabSaveStore
+extends RefCounted
+
+const PATH := "user://architecture_lab_09.json"
+const MAX_BYTES := 65536
+
+func save_campaign(state: LabCampaign) -> Error:
+    var file := FileAccess.open(PATH, FileAccess.WRITE)
+    if file == null:
+        return FileAccess.get_open_error()
+    file.store_string(JSON.stringify(state.snapshot()))
+    file.flush()
+    var error := file.get_error()
+    file.close()
+    return error
+
+func load_campaign() -> LabCampaign:
+    var file := FileAccess.open(PATH, FileAccess.READ)
+    if file == null:
+        return null
+    if file.get_length() > MAX_BYTES:
+        file.close()
+        return null
+    var parser := JSON.new()
+    var error := parser.parse(file.get_as_text())
+    file.close()
+    if error != OK or not parser.data is Dictionary:
+        return null
+    return LabCampaign.restore(parser.data)
+```
+
+:::caution[Laboratory persistence only]
+This repository directly overwrites a disposable test slot. A failed write can damage the previous save. It does not implement the recovery strategy described in Section 9.18, and its null return combines several load failure reasons. Replace it with a recovery-aware repository and structured error reporting before using it for valuable player saves.
+:::
+
+### 3. A room view with a narrow public contract
+
+Create two scenes rooted at VBoxContainer with the same script, each containing `Action` and `Travel` Button children. In the Inspector, set `room_id` to `village` or `archive` respectively. Use a label or visual theme to distinguish them if desired.
+
+```gdscript title="lab_room.gd"
+class_name LabRoom
+extends VBoxContainer
+
+signal action_requested
+signal travel_requested(destination: StringName)
+
+@export var room_id: StringName
+@onready var action_button: Button = $Action
+@onready var travel_button: Button = $Travel
+
+func _ready() -> void:
+    action_button.pressed.connect(_request_action)
+    travel_button.pressed.connect(_request_travel)
+    if room_id == LabCampaign.VILLAGE:
+        action_button.text = "Collect key"
+        travel_button.text = "Travel to archive"
+    else:
+        action_button.text = "Unlock door"
+        travel_button.text = "Travel to village"
+
+func render(state: LabCampaign) -> void:
+    if room_id == LabCampaign.VILLAGE:
+        action_button.disabled = state.key_collected()
+    else:
+        action_button.disabled = state.door_open() or not state.has_key()
+
+func _request_action() -> void:
+    action_requested.emit()
+
+func _request_travel() -> void:
+    var destination := LabCampaign.ARCHIVE
+    if room_id == LabCampaign.ARCHIVE:
+        destination = LabCampaign.VILLAGE
+    travel_requested.emit(destination)
+```
+
+The room has no writable campaign reference. The button disables invalid operations for convenience, but the campaign still validates every command independently. A disabled UI is not the authority for a gameplay rule.
+
+### 4. Application shell and composition root
+
+Create Main with a `WorldHost` Control and a separate `UI` VBoxContainer. Place the five named UI children under UI. Arrange the two Controls in nonoverlapping regions using anchors or an appropriate Container hierarchy; if you change the node paths, update the script accordingly. Assign the two room PackedScenes in the Inspector. Main remains the project's main scene throughout the application lifetime.
+
+```gdscript title="lab_main.gd"
+extends Node
+
+@export var village_scene: PackedScene
+@export var archive_scene: PackedScene
+@onready var world_host: Control = $WorldHost
+@onready var status: Label = $UI/Status
+@onready var save_button: Button = $UI/Save
+
+var _store := LabSaveStore.new()
+var _state: LabCampaign
+var _room: LabRoom
+var _generation: int = 0
+var _busy: bool = false
+
+func _ready() -> void:
+    $UI/New.pressed.connect(_new_game)
+    $UI/Save.pressed.connect(_save_game)
+    $UI/Load.pressed.connect(_load_game)
+    $UI/Title.pressed.connect(_return_to_title)
+    _refresh()
+
+func _make_room(id: StringName) -> LabRoom:
+    var packed: PackedScene
+    match id:
+        LabCampaign.VILLAGE:
+            packed = village_scene
+        LabCampaign.ARCHIVE:
+            packed = archive_scene
+        _:
+            return null
+    if packed == null:
+        return null
+    var instance := packed.instantiate()
+    var room := instance as LabRoom
+    if room == null or room.room_id != id:
+        if is_instance_valid(instance):
+            instance.free()
+        return null
+    return room
+
+func _remove_room() -> void:
+    if is_instance_valid(_room):
+        world_host.remove_child(_room)
+        _room.queue_free()
+    _room = null
+
+func _install_room(room: LabRoom) -> void:
+    _remove_room()
+    _room = room
+    _room.action_requested.connect(_request_action.bind(_generation))
+    _room.travel_requested.connect(_request_travel.bind(_generation))
+    world_host.add_child(_room)
+    _room.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+func _replace_session(candidate: LabCampaign) -> bool:
+    var room := _make_room(candidate.get_room())
+    if room == null:
+        return false
+    if _state != null:
+        _state.changed.disconnect(_refresh)
+    _generation += 1
+    _state = candidate
+    _state.changed.connect(_refresh)
+    _install_room(room)
+    _refresh()
+    return true
+
+func _new_game() -> void:
+    if _busy:
+        return
+    _busy = true
+    if not _replace_session(LabCampaign.new()):
+        status.text = "Could not construct village."
+    _busy = false
+
+func _save_game() -> void:
+    if _busy or _state == null:
+        return
+    _busy = true
+    var error := _store.save_campaign(_state)
+    _refresh()
+    if error != OK:
+        status.text += " | Save failed: %s" % error_string(error)
+    else:
+        status.text += " | Saved"
+    _busy = false
+
+func _load_game() -> void:
+    if _busy:
+        return
+    _busy = true
+    var candidate := _store.load_campaign()
+    if candidate == null or not _replace_session(candidate):
+        _refresh()
+        status.text += " | Load failed; session unchanged"
+    _busy = false
+
+func _return_to_title() -> void:
+    if _busy:
+        return
+    _busy = true
+    _generation += 1
+    if _state != null:
+        _state.changed.disconnect(_refresh)
+    _remove_room()
+    _state = null
+    _refresh()
+    _busy = false
+
+func _request_action(generation: int) -> void:
+    if _busy or _state == null or generation != _generation:
+        return
+    _busy = true
+    if _state.get_room() == LabCampaign.VILLAGE:
+        _state.collect_key()
+    else:
+        _state.unlock_door()
+    _busy = false
+
+func _request_travel(destination: StringName, generation: int) -> void:
+    if _busy or _state == null or generation != _generation:
+        return
+    _busy = true
+    # Replace the room outside its button's current callback.
+    _travel.call_deferred(destination, generation)
+
+func _travel(destination: StringName, generation: int) -> void:
+    if _state == null or generation != _generation:
+        _busy = false
+        return
+    var candidate := _make_room(destination)
+    if candidate == null:
+        status.text += " | Invalid destination"
+        _busy = false
+        return
+    # The model emits changed during travel. Suppress the temporary
+    # projection update until the matching room is installed.
+    _state.changed.disconnect(_refresh)
+    if _state.travel(destination):
+        _generation += 1
+        _install_room(candidate)
+    else:
+        candidate.free()
+    _state.changed.connect(_refresh)
+    _refresh()
+    _busy = false
+
+func _refresh() -> void:
+    save_button.disabled = _state == null
+    if _state == null:
+        status.text = "Title screen - start or load a campaign."
+        return
+    status.text = "Room: %s | Key: %s | Door open: %s" % [
+        _state.get_room(), _state.has_key(), _state.door_open()
+    ]
+    if is_instance_valid(_room):
+        _room.render(_state)
+```
+
+### 5. Reasoning about the implementation
+
+Main is allowed to know how the room scenes are constructed. The campaign model is not. A room emits intent; Main invokes the appropriate session command; the model commits and notifies; Main updates presentation. Travel is a separate application operation because it coordinates the persistent location fact and the loaded world.
+
+The generation number rejects requests associated with an older room or session. The busy flag serializes shell operations and prevents other buttons from initiating a new operation while deferred travel is pending. This is a single-main-thread policy, not a thread lock. In a richer game, the application's transition state should also be visible in UI enablement and feedback.
+
+The case study deliberately trusts authored scenes to initialize successfully once their root type and ID have been validated. GDScript does not provide a general exception-based rollback facility for arbitrary `_ready()` failures. A production scene loader must validate its content contract before commit and define a recovery path for activation errors. The simple laboratory does not claim to recover from malformed authored room scenes beyond the explicit checks shown.
+
+### 6. Expected behavior
+
+| Operation | Room | Key held | Door open |
+|---|---|---|---|
+| New | village | No | No |
+| Collect key | village | Yes | No |
+| Travel | archive | Yes | No |
+| Unlock | archive | No | Yes |
+| Save then title | No active session | - | - |
+| Load | archive | No | Yes |
+| Travel back | village | No | Yes |
+| New again | village | No | No |
+
+Try corrupting the disposable save while a session is active, then pressing Load. The current campaign and room must remain unchanged. Also try constructing a snapshot with both `has_key` and `door_open` true; restore must reject it.
+
+### 7. How this architecture evolves
+
+The next requirement determines the next extraction. Adding persistent companions may justify a GameSession Node with a Party branch. Adding many rooms may justify a level catalog. Adding large levels may justify a threaded loader and transition controller. Adding multiple slots justifies a repository with recovery and error types. None of these abstractions is necessary merely to demonstrate two-room travel.
+
+Do not convert the laboratory into a generic scene framework before it works. First verify that its application lifecycle is understandable and that a fresh session is genuinely independent of a previous one.
+
+## 9.23 - Scaling dependencies and reusable packages
+
+As the application grows, periodically inspect dependencies between feature modules. A dependency map is useful when a change to one feature repeatedly forces unrelated edits.
+
+```text
+app -> session workflows -> combat, inventory, quests
+app -> infrastructure adapters
+presentation -> application contracts and read models
+features -> shared domain primitives when needed
+```
+
+This is a desired direction, not an exhaustive class diagram. Avoid making every feature import the application root or rely on its exact NodePath. That would invert the intended assembly relationship and make standalone feature tests difficult.
+
+If two features depend on each other, identify the interaction rather than immediately creating a shared manager. For example, inventory should not need to know quest logic to add an item. A session workflow can coordinate a quest reward, while a quest can observe committed inventory outcomes where appropriate. If both use a stable item identifier type, that type may belong to a small shared module.
+
+An add-on is justified when a module has an independent use case, a stable public interface and a way to test it outside its original game. Godot supports editor plugins and GDExtension for particular needs, but ordinary scripts and Resources are often sufficient for a reusable runtime library. Keep optional editor tooling separate from runtime code. A reusable NPC framework, for example, should not depend on a particular game's HUD or level paths.
+
+Document dependencies in a short README or architecture decision record. Useful fields are context, decision, alternatives considered, consequences and the trigger for reconsidering the decision. A diagram that cannot be related to actual code boundaries is not an enforcement mechanism.
+
+## 9.24 - Application-level testing and integration
+
+Part 10 will cover testing and profiling systematically. At this level, the important question is whether the application's workflows remain correct across lifetime changes.
+
+| Test level | Example |
+|---|---|
+| Domain | Unlocking a door consumes exactly one key |
+| Repository | Reject invalid snapshot; restore a valid snapshot |
+| Composition | All required scene dependencies are assigned |
+| Workflow | Travel preserves campaign facts |
+| Lifecycle | Ending a session releases its world and subscriptions |
+| Export smoke test | An exported build opens, loads resources and writes a save |
+
+A plain RefCounted model is straightforward to exercise without constructing UI. For scene integration, create focused test scenes or run a dedicated test harness. Headless tests can validate many workflows, but they do not replace testing rendering, physical input, platform lifecycle or export-specific behavior on target devices.
+
+```gdscript title="lab_campaign_check.gd"
+# Attach to a test scene root; not part of the shipped game.
+extends Node
+
+func _ready() -> void:
+    var state := LabCampaign.new()
+    assert(state.collect_key())
+    assert(not state.collect_key())
+    assert(state.travel(LabCampaign.ARCHIVE))
+    assert(state.unlock_door())
+    assert(not state.has_key())
+    assert(state.door_open())
+    var restored := LabCampaign.restore(state.snapshot())
+    assert(restored != null and restored.door_open())
+    var fresh := LabCampaign.new()
+    assert(not fresh.door_open() and not fresh.has_key())
+    print("Campaign smoke check completed")
+```
+
+Run this example in a debug build; assertions are not a release-build test mechanism. A CI harness should report explicit failures and exit nonzero on failure, not simply print an error and continue. Keep test saves separate from real user saves.
+
+Test repeated transitions, not merely the first successful one. A bug caused by duplicate connections or stale session references often becomes apparent after the second or third cycle. Use the Remote scene tree and Godot debugger to verify that the expected nodes disappear. RefCounted models are not shown as scene-tree nodes, so inspect their reference lifetimes separately.
+
+## 9.25 - Architectural decision reference and anti-patterns
+
+| Problem | Prefer first | Escalate when |
+|---|---|---|
+| Change a simple screen | SceneTree replacement | Shell must survive |
+| Change level but retain campaign | Persistent session and world host | Streaming regions required |
+| Share settings | Application-owned service | Global accessibility is genuinely useful |
+| Share gameplay facts | Session model | Multiple domains need a coordinated workflow |
+| Replace platform implementation | Injected adapter | Multiple platforms or test doubles are needed |
+| Store progress | Explicit versioned snapshot | Slot recovery and migration needs grow |
+| Avoid transition races | Busy flag and generation ticket | Cancellation or concurrent streaming required |
+| Organize code | Feature folders | Stable independent modules emerge |
+
+Common mistakes include an Autoload for every feature, saving live node references, using scene paths as persistent entity identifiers, keeping both UI and model as competing state owners, loading into the live session before validation, and scattering scene-change calls throughout gameplay objects.
+
+Another frequent mistake is reproducing a large enterprise architecture wholesale. A port, repository or domain service is useful only when its contract simplifies a real boundary. A small single-player puzzle game does not need a message broker, dependency container, database or complex plugin framework to be maintainable.
+
+A useful review question is whether a new feature can be introduced without changing the application shell unless the feature genuinely changes the application's lifecycle. If adding a sword requires rewriting Main, the shell probably owns too much gameplay logic. If adding a second game mode requires changing Main, that may be exactly the correct boundary.
+
+## 9.26 - Practical exercises
+
+### A - Lifetime laboratory
+
+Build a title screen and two simple rooms. Keep a collected item in a session model while changing rooms. Acceptance: travel preserves the item; returning to title destroys the old world; a new session begins empty; an application preference survives both sessions. No save/load is needed yet.
+
+### B - Transition failure and duplicate requests
+
+Extend the laboratory with a destination catalog and a busy transition state. Attempt rapid travel requests and a destination with a missing scene. Acceptance: at most one transition commits; invalid destinations preserve the active room; the user can retry after a failure; no old room receives gameplay input after replacement.
+
+### C - Save and recovery laboratory
+
+Use a disposable save directory and implement a previous-generation recovery policy. Simulate malformed JSON, an unsupported schema version, an interrupted candidate write and a missing content ID. Acceptance: invalid loads preserve the running session; the last valid committed generation remains recoverable; failures are distinguishable in the UI; a successful load creates a fresh model. Document the durability assumptions of your filesystem operations rather than claiming guarantees you have not tested.
+
+### D - Module boundary refactoring
+
+Add a quest reward to a small inventory feature. Start with a direct workflow and then introduce an achievement adapter with a recording test double. Acceptance: inventory does not depend on quests or platform SDKs; mandatory reward operations complete before notification; duplicate claim attempts cannot duplicate items; the workflow can be tested without the real platform service.
+
+After each exercise, identify what new requirement would justify further abstraction. Stop when the acceptance criteria are met.
+
+## 9.27 - Chapter summary
+
+A scalable game application is defined by understandable ownership and lifecycle boundaries. Its composition root establishes dependencies, its session owns playthrough state, its world represents the currently loaded location, and its presentation reflects authoritative information. Persistent services are limited to concerns that actually outlive those boundaries.
+
+Scene transitions, saving, loading and shutdown are application workflows with explicit failure policies. They should not be incidental side effects of unrelated gameplay objects. Feature modules and layers can help contain change, but the application does not need to emulate an enterprise framework to obtain those benefits.
+
+A strong architectural checkpoint is a complete vertical slice that can start, play, transition, save, load and restart reliably. Once that is established, Part 10 will examine how to test, profile and evolve the architecture as the game becomes more complex.
+
+## 9.28 - Chapter references
+
+### Official Godot documentation
+
+- [Scene organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/scene_organization.html) - persistent main scene and subsystem boundaries.
+- [Project organization](https://docs.godotengine.org/en/stable/tutorials/best_practices/project_organization.html) - resource and project organization.
+- [Autoloads versus regular nodes](https://docs.godotengine.org/en/stable/tutorials/best_practices/autoloads_versus_regular_nodes.html) and [Singletons (Autoload)](https://docs.godotengine.org/en/stable/tutorials/scripting/singletons_autoload.html) - global accessibility and lifecycle.
+- [SceneTree](https://docs.godotengine.org/en/stable/classes/class_scenetree.html) - scene changes, pause and quit behavior.
+- [Background loading](https://docs.godotengine.org/en/stable/tutorials/io/background_loading.html) - threaded resource loading.
+- [Pausing games and process mode](https://docs.godotengine.org/en/stable/tutorials/scripting/pausing_games.html) - pause semantics.
+- [Using InputEvent](https://docs.godotengine.org/en/stable/tutorials/inputs/inputevent.html) - event propagation and input handling.
+- [Saving games](https://docs.godotengine.org/en/stable/tutorials/io/saving_games.html), [FileAccess](https://docs.godotengine.org/en/stable/classes/class_fileaccess.html), [DirAccess](https://docs.godotengine.org/en/stable/classes/class_diraccess.html), [JSON](https://docs.godotengine.org/en/stable/classes/class_json.html) and [ConfigFile](https://docs.godotengine.org/en/stable/classes/class_configfile.html) - persistence primitives.
+- [ResourceUID](https://docs.godotengine.org/en/stable/classes/class_resourceuid.html) - asset identity, distinct from persistent gameplay identity.
+- [Exporting projects](https://docs.godotengine.org/en/stable/tutorials/export/exporting_projects.html), [Feature tags](https://docs.godotengine.org/en/stable/tutorials/export/feature_tags.html) and [Command line tutorial](https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html) - deployment and build variants.
+- [Handling quit requests](https://docs.godotengine.org/en/stable/tutorials/inputs/handling_quit_requests.html) - shutdown and platform lifecycle considerations.
+
+### Architectural literature and further reading
+
+- Martin Fowler, [Presentation Domain Data Layering](https://martinfowler.com/bliki/PresentationDomainDataLayering.html), [Separated Presentation](https://martinfowler.com/eaaDev/SeparatedPresentation.html), and [Refactoring Module Dependencies](https://martinfowler.com/articles/refactoring-dependencies.html).
+- Martin Fowler, [Catalog of Patterns of Enterprise Application Architecture](https://martinfowler.com/eaaCatalog/) - Service Layer, Repository and Domain Model as useful conceptual references, not mandatory game architecture.
+- Robert Nystrom, *Game Programming Patterns*: [Service Locator](https://gameprogrammingpatterns.com/service-locator.html), [Singleton](https://gameprogrammingpatterns.com/singleton.html), [Component](https://gameprogrammingpatterns.com/component.html), and [Event Queue](https://gameprogrammingpatterns.com/event-queue.html) - further reading.
+- Gamma, Helm, Johnson and Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (1994) - Facade, Adapter, Mediator and other object-oriented patterns.
+
+The specific application structure, transition gate, repository policy and campaign laboratory are illustrative designs synthesized for this handbook. Consult the documentation for the installed Godot version when applying an engine API. The stable documentation and Fowler articles were consulted during preparation; not every supplementary reference was independently retrieved.
