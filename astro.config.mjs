@@ -1,5 +1,6 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
+import mermaid from 'astro-mermaid';
 import starlight from '@astrojs/starlight';
 
 // https://astro.build/config
@@ -7,6 +8,7 @@ export default defineConfig({
 	site: 'https://www.alexcwarren.com/godot-architecture-guide/',
 	base: '/godot-architecture-guide',
 	integrations: [
+		mermaid({ autoTheme: true }),
 		starlight({
 			title: 'Home',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/withastro/starlight' }],
