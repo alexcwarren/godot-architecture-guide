@@ -8,7 +8,7 @@ tableOfContents:
   maxHeadingLevel: 3
 ---
 
-**Volume I - Foundations · Review draft · Godot 4 / GDScript**
+**Volume I - Foundations · Revised after exercise feedback · Godot 4 / GDScript**
 
 Learning to use an engine and learning to engineer a game with that engine are different skills. Individual tutorials explain movement, collision, inventory, dialogue, and other features; architecture explains how those features can coexist and evolve without making the whole project difficult to change.
 
@@ -17,7 +17,7 @@ This chapter establishes a decision-making model for the rest of the handbook. I
 By the end, you should be able to choose appropriate Godot base classes, distinguish configuration from runtime state, establish ownership and dependencies, and decide when additional abstraction is justified.
 
 :::note[How to use this chapter]
-The official Godot documentation establishes engine behavior. Named patterns come from established programming literature. The specific architecture recommendations in this guide are synthesized heuristics, not mandatory engine rules. Code examples are illustrative and have not yet been executed in a Godot project.
+The official Godot documentation establishes engine behavior. Named patterns come from established programming literature. The specific architecture recommendations in this guide are synthesized heuristics, not mandatory engine rules. Examples throughout the chapter are illustrative. The reference solution for Exercise 1.15 has a separate verification note specifying what was tested.
 :::
 
 ## 1.1 - What makes good game architecture?
@@ -192,6 +192,22 @@ Resources can contain methods and polymorphic behavior as well as data. A Resour
 
 Directly extending `Object` is uncommon for ordinary gameplay models. Unlike `RefCounted`, a manually created Object generally requires explicit freeing. Choose it only when the lifetime model or integration requires it.
 
+### Composition in the editor versus composition in code
+
+The choice is not solely about whether your logic needs a frame callback. The way you create and configure entities is itself an architectural requirement.
+
+| Representation | How the entity obtains the capability | Main trade-off |
+| --- | --- | --- |
+| Node component | Add a child node, attach a script, assign exported properties or references in the Inspector | Easy to inspect, compose and reuse in scenes; tied to the node lifecycle |
+| RefCounted model | Create it with `.new(...)` and retain a typed reference in the entity or another object | Can work without a scene tree; construction and wiring are ordinarily code-driven |
+| Resource definition | Create a typed asset and assign it to an exported Resource property | Easy to configure and share; intentional sharing and mutation policy required |
+
+For example, an entity can have a child HealthComponent node with its own Inspector settings. Alternatively, the entity can construct a health model using `var health := HealthModel.new(100)` (assuming such a RefCounted class has been implemented) and call the model's methods directly. A plain custom RefCounted object is not an Inspector-exportable object reference in GDScript in the same way a Node or Resource is; see [exported properties][exports]. Its values can still be supplied from exported Node or Resource properties.
+
+A Node wrapper around a RefCounted model is also possible: the node handles scene wiring and forwards calls, while the model owns gameplay rules. That separation becomes attractive when the same model must run outside the tree, such as in tests, simulations or an editor tool. Do not maintain another authoritative copy of the model's state in the wrapper.
+
+Using a Node simply because it makes scene authoring and configuration substantially easier is a legitimate choice. Avoid building a wrapper merely to demonstrate separation.
+
 ### Decision reference
 
 | Capability | Node | Resource | RefCounted |
@@ -217,7 +233,7 @@ A reasonable answer is Area2D (Node), Resource, RefCounted, and a static method 
 
 ## 1.4 - Configuration versus runtime state
 
-**Configuration describes what something is supposed to be. Runtime state describes what has happened to a particular instance.**
+**Configuration describes how something should behave. Runtime state describes the particular instance as it exists now.** A useful refinement is to distinguish shared base configuration from the effective configuration of an individual instance. All three categories have different ownership and lifetime requirements.
 
 | Weapon configuration | Weapon runtime state |
 | --- | --- |
@@ -301,9 +317,53 @@ flowchart TB
 
 The table is a trace of the intended behavior, not a running simulation.
 
+### From a shared definition to independent instances
+
+A custom Resource can act as a reusable **definition**: a designer-authored set of properties or behavior that describes a type of game object. It need not be a complete game object itself. For example, a health definition can express base maximum health independently of how an entity moves, dies or displays health.
+
+```gdscript title="health_definition.gd"
+class_name HealthDefinition
+extends Resource
+
+@export_range(1, 10000) var max_health: int = 100
+```
+
+Create one `standard_health.tres` asset using this script and assign that same file to several health components. The definition is shared; each component copies the starting maximum into its own runtime maximum and initializes its current health. Section 1.6 supplies a component implementing this policy.
+
+```mermaid
+flowchart TB
+    Def["standard_health.tres: HealthDefinition<br/>Base maximum: 100"]
+    Def -->|initializes| P["Player health<br/>Effective max: 100<br/>Current: 75"]
+    Def -->|initializes| E["Enemy health<br/>Effective max: 100<br/>Current: 40"]
+    Def -->|initializes| C["Crate health<br/>Effective max: 100<br/>Current: 100"]
+```
+
+The arrows represent initialization from a shared definition, not ongoing writes back to that definition. A call that damages the player modifies only the player's current health.
+
+| Value | Authority | Example |
+| --- | --- | --- |
+| Base configuration | Shared HealthDefinition | Base maximum health of 100 |
+| Effective instance configuration | Each HealthComponent | The player's maximum is 100 initially; a later upgrade could make it 120 |
+| Mutable runtime state | Each HealthComponent | Player current health of 75 |
+
+Suppose an upgrade increases the player's maximum from 100 to 120. The enemy and crate should not acquire the upgrade simply because they use the same definition. The component would need an operation that changes its effective maximum and decides what happens to current health: preserve the absolute amount, clamp it, heal by the increase, or preserve the proportion. None of these policies is universally correct. The exercise does not require runtime upgrades.
+
+There are two reasonable ways to consume a definition:
+
+- **Snapshot at initialization.** Copy the fields that belong to the instance, such as its effective maximum. Subsequent edits to the shared asset do not silently change those fields. New instances may see the new value. This is useful when a spawn establishes that instance's initial conditions or later modifiers may change effective statistics.
+- **Read through the definition.** Look up a value when it is needed, such as a weapon's base damage. This remains reasonable if the definition is treated as immutable during play or if a shared live balance update is explicitly intended. If a live change affects an invariant, such as reducing maximum health below current health, the state owner needs a deliberate reconciliation policy.
+
+Copying every definition property is unnecessary. Decide field by field whether it is a stable shared value or belongs to the instance. An effective maximum copied from a definition is not an accidental second authority: one is the base value for creation, the other is the active limit for a particular entity.
+
 ### Are Resources always immutable?
 
-No. Godot does not enforce immutable Resources. `resource_local_to_scene` and duplication can be used for independent instances when appropriate. Duplication semantics depend on the API and nested resources; consult the Resource reference before assuming that duplicating an outer object isolates all its contents. Treat shared configuration Resources as read-only during gameplay by default. Keep temporary changes in runtime state unless mutable shared configuration is intentional.
+No. Godot does not enforce immutable Resources. Assigning a Resource reference to another variable does not clone it. Loading an asset normally reuses the cached Resource for that path; distinct objects may still be created deliberately.
+
+- Share a single definition when it represents common authored data.
+- Use `duplicate()` when a genuinely independent configurable Resource is required. Nested Resources and container contents have their own duplication rules; check the [Resource API][resource] for your engine version rather than assuming every referenced object was copied.
+- Enable `resource_local_to_scene` before scene instantiation when the scene should receive its own copy of that Resource. This is not a general guarantee that every component inside that scene has a different Resource.
+
+A runtime health model usually does not need a cloned definition at all. It can copy the scalar values it needs and continue sharing the asset. Treat shared configuration as read-only during gameplay by default; live mutation is a valid but explicit policy.
 
 This resembles the [Flyweight pattern][flyweight], which separates shared information from instance-specific information. It is a useful design even when memory savings are not the principal motivation.
 
@@ -404,6 +464,8 @@ Another object might write `enemy.health.current_health -= 25`. Initially that w
 
 ### Stronger encapsulation
 
+Use the HealthDefinition from Section 1.4. This version snapshots the effective maximum, protects it and current health, and exposes operations with explicit results. Terminal death means that ordinary healing cannot revive an entity.
+
 ```gdscript title="health_component.gd"
 class_name HealthComponent
 extends Node
@@ -411,35 +473,56 @@ extends Node
 signal health_changed(current: int, maximum: int)
 signal died
 
-@export_range(1, 10000) var max_health: int = 100
-var _current_health: int
+@export var definition: HealthDefinition
+var _max_health: int = 0
+var _current_health: int = 0
+var _initialized: bool = false
 
 func _ready() -> void:
-    _current_health = maxi(1, max_health)
-    max_health = _current_health
+    if definition == null or definition.max_health <= 0:
+        push_error("HealthComponent requires a positive health definition.")
+        return
+    _max_health = definition.max_health
+    _current_health = _max_health
+    _initialized = true
+
+func is_initialized() -> bool:
+    return _initialized
+
+func get_max_health() -> int:
+    return _max_health
 
 func get_health() -> int:
     return _current_health
 
 func is_alive() -> bool:
-    return _current_health > 0
+    return _initialized and _current_health > 0
 
-func take_damage(amount: int) -> void:
-    if amount <= 0 or not is_alive():
-        return
-    _current_health = maxi(0, _current_health - amount)
-    health_changed.emit(_current_health, max_health)
-    if _current_health == 0:
+func take_damage(amount: int) -> bool:
+    if amount < 0:
+        push_warning("Damage cannot be negative.")
+        return false
+    if amount == 0 or not is_alive():
+        return false
+    _current_health -= mini(amount, _current_health)
+    var became_dead := _current_health == 0
+    health_changed.emit(_current_health, _max_health)
+    if became_dead:
         died.emit()
+    return true
 
-func heal(amount: int) -> void:
-    if amount <= 0 or not is_alive():
-        return
-    _current_health = mini(max_health, _current_health + amount)
-    health_changed.emit(_current_health, max_health)
+func heal(amount: int) -> bool:
+    if amount < 0:
+        push_warning("Healing cannot be negative.")
+        return false
+    if amount == 0 or not is_alive() or _current_health == _max_health:
+        return false
+    _current_health += mini(amount, _max_health - _current_health)
+    health_changed.emit(_current_health, _max_health)
+    return true
 ```
 
-This example assumes initialization has completed before use, maximum health stays fixed during gameplay, and observers do not recursively mutate health during signal delivery. A production system permitting runtime maximum-health changes or reentrant reactions needs an explicit policy. Part 2 discusses initialization, and Part 3 will discuss notification timing.
+The component is usable once it has successfully initialized. A missing or invalid definition leaves it explicitly uninitialized, so operations cannot modify it or announce death. Getters return zero before initialization; that is not a valid initialized health value or a death event. The caller can check `is_initialized()` and disable or reject the entity. The example treats false as "no state change" rather than returning detailed failure reasons. Maximum health is fixed for the life of this instance, initialization does not emit a health event, and subscribers must not recursively mutate health or immediately free the emitter during notification. A parent that connects in its own `_ready()` can read the initial state directly.
 
 ```mermaid
 flowchart TB
@@ -470,6 +553,56 @@ An invariant is a condition that must remain true throughout an object's valid l
 | Card game | A card cannot occupy two exclusive zones at once. |
 
 Designing around invariants is often more valuable than starting with a named design pattern.
+
+### Authoritative state and derived state
+
+A property is authoritative when it is the source of truth for a fact. A derived property is calculated from authoritative information. If two fields independently represent the same fact, every writer must maintain their consistency.
+
+Consider a component with both `current_health` and `dead`. If it reduces health to zero, emits a health change, and only then sets `dead = true`, a listener can observe contradictory values. Default signal connections invoke listeners during emission; a later assignment does not fix what the listener already observed. See [Object connection flags][object] and [using signals][signals].
+
+```mermaid
+sequenceDiagram
+    participant A as Attacker
+    participant H as HealthComponent
+    participant O as Observer
+    A->>H: take_damage(remaining health)
+    H->>H: Set current health to zero
+    H->>O: health_changed(0, maximum)
+    O->>H: is_alive()
+    H-->>O: false
+    H->>O: died()
+```
+
+Derive living status from current health (after successful initialization) rather than storing a second flag that merely rephrases it. Complete the mutation and establish the invariant **before notifying** observers. Capturing whether the transition was lethal also makes the decision to emit the terminal event explicit. The reference implementation makes death terminal and rejects further damage or healing, so death is announced only on the alive-to-dead transition.
+
+Separate lifecycle state can be justified if it conveys independent information: an actor may be incapacitated, awaiting a death animation, reviving, or removed from combat while still possessing health. Then define the relationship between the health and lifecycle states rather than treating one as an unsynchronized duplicate. More complex notification and reentrancy policies belong in Part 3.
+
+### Validation and failure policies
+
+Not every failure is exceptional. The owner of a rule should protect its invariant; the caller or coordinator should decide what the failure means for the wider game.
+
+| Category | Example | Reasonable response |
+| --- | --- | --- |
+| Ordinary gameplay outcome | Heal an already full entity | No change; report that the operation did not apply |
+| Invalid public argument | Negative damage | Reject the operation, optionally report a programming mistake |
+| Invalid authored configuration | Missing required definition, maximum below one | Reject initialization or use an explicit documented fallback |
+| Unexpected runtime failure | Required scene instantiation fails | Report the failure and let the owning system choose recovery or abort that operation |
+
+Clamping damage received to remaining health is a gameplay rule. Clamping an invalid designer-entered maximum to one is a different decision: it could conceal a content defect. The component above deliberately rejects initialization instead. A small component usually has no reason to exit the entire game.
+
+Useful GDScript mechanisms:
+
+| Mechanism | Architectural role |
+| --- | --- |
+| `@export_range` | Guide Inspector authoring; not a runtime validator for assignments from code |
+| `assert(condition, message)` | Check programmer assumptions in debug/editor runs; never put required work or release validation inside an assertion |
+| `push_warning()` / `push_error()` | Report diagnostics; neither is a control-flow guard or automatic recovery |
+| `return false`, error code, result object | Let the caller observe failure; choose detail appropriate to the operation |
+| Guard and return, disable capability, explicit fallback | Actually prevent invalid behavior or recover in a known way |
+
+See [GDScript annotations and assert][gdscript_api], [exported properties][exports], and [GlobalScope diagnostics][globalscope]. Assertions do not execute in release exports. Logging an invalid condition without returning, disabling, or recovering can leave the object in precisely the state you intended to prevent.
+
+**Verification:** check valid and invalid operations, test two components using the same asset, and install an observer that reads current health and living status during notification. Test that terminal death is announced once, not once per subsequent damage request. These tests target behavioral guarantees rather than a preferred class layout.
 
 ## 1.7 - Coupling and cohesion
 
@@ -519,6 +652,84 @@ flowchart TB
 ```
 
 Aim for high cohesion and appropriately low coupling, not zero coupling. A movement controller depending on CharacterBody2D may be entirely appropriate. Removing useful dependencies can introduce unnecessary indirection.
+
+### Requests, notifications, and coordination
+
+A request asks an identified capability to do something: apply damage, open a door, or move a character. A notification states that something happened: health changed, a door opened, or an entity died. A direct call is a useful default for the former and a signal for the latter. Signals can also express user intent (for instance a button press or attack input); the distinction concerns semantic responsibility, not a prohibition on particular syntax.
+
+Consider a sandbox attack. The earlier design below puts detailed knowledge of every possible target in a scene coordinator. In the second design the player queries its local attack area, calls the selected target's public capability, and the target owns its response.
+
+```mermaid
+flowchart TB
+    subgraph Routed["Unnecessary routing for a local attack"]
+        I1["Input"] --> P1["Player"]
+        P1 -.-> M["Main knows individual targets"]
+        M --> E1["Enemy"]
+        M --> C1["Crate"]
+    end
+    subgraph Local["Capability-based interaction"]
+        I2["Input"] --> P2["Player"]
+        P2 --> A["Query attack area"]
+        A --> T["Target: take_damage(amount)"]
+        T --> H["HealthComponent"]
+        H -.->|died| T
+    end
+```
+
+A coordinator is justified when it genuinely owns a policy spanning participants: turn order, resolving simultaneous effects, distributing loot, or managing an encounter. It should not become an obligatory relay for every interaction. Central mediation can be more appropriate than direct calls when timing, authorization, logging, or cross-entity rules need central ownership. Part 3 examines the communication patterns in more depth.
+
+### Behavioral contracts without an inheritance hierarchy
+
+The target can expose `take_damage(amount)` and forward to its component:
+
+```gdscript
+func take_damage(amount: int) -> void:
+    health.take_damage(amount)
+```
+
+Here `health` is the entity's assigned HealthComponent. The forwarding method is a boundary: the caller is insulated from how the entity stores health, applies armor, or delegates to components. It is not necessary to expose the entire entity or look up its private child by name.
+
+| Approach | Benefits | Limitations |
+| --- | --- | --- |
+| Duck typing with `has_method("take_damage")` | Works across unrelated Node classes | Checks method presence, not argument types, semantics or guarantees |
+| Godot group convention | Convenient discovery or tagging across scenes | Membership alone does not prove a method exists or is correctly implemented |
+| Explicit typed component reference | Direct, inspectable dependency; type checking | Consumer knows that specific capability representation |
+| Shared inherited contract | Type checking and common API for related types | Consumes the inheritance relationship; may be incompatible with differing engine base classes |
+
+A group such as damageable can mark semantic eligibility, but it is not a collision filter or a type guarantee. Use [Godot interfaces][interfaces], [Object.has_method()][object], and [groups][groups] for the engine mechanisms. Define the contract and test it rather than building a generic interface framework for a single operation. Even with a method check, the caller and target must agree on argument and behavioral semantics.
+
+### Engine boundaries: detection is not damage policy
+
+Good architecture includes knowing what Godot already maintains for you. In 2D, a CharacterBody2D is a physical body controlled by gameplay code. A child Area2D can detect overlaps without adding solid collision. Both inherit collision configuration from CollisionObject2D, but each instance has its own layers and masks.
+
+- **Collision layer:** which physics categories this object belongs to.
+- **Collision mask:** which categories this object scans. For an Area2D detecting a body, the body's layer must intersect the area's mask (at least one common bit), and shapes must overlap while monitoring is active.
+- **Gameplay eligibility:** whether an observed target may actually receive an interaction. Faction, invulnerability, line of sight, or friendly-fire rules may need explicit gameplay decisions.
+
+For example, name physics layers 1 Walls, 2 Player, 3 Enemies and 4 Props. The character body may collide with walls, enemies and crates; the child attack area can scan only enemies and crates.
+
+```mermaid
+flowchart TB
+    P["Player: CharacterBody2D<br/>Layer: Player<br/>Mask: Walls, Enemies, Props"]
+    A["AttackArea: Area2D<br/>Mask: Enemies, Props"]
+    P ---|child with independent settings| A
+    P --> W["Wall: physical obstruction"]
+    A --> E["Enemy: candidate"]
+    A --> C["Crate: candidate"]
+```
+
+The player is not on an attackable layer for that area, but a self-exclusion check can also protect against later configuration changes. Collision layers narrow the candidates; gameplay logic still decides what to do with them.
+
+For an attack on demand, `get_overlapping_bodies()` often avoids maintaining another mutable list of targets via enter/exit events. The list reflects the completed physics overlap update, not immediate changes made to transforms earlier in the same callback. If exact instantaneous detection is required, consider an appropriate physics query instead. Signals such as `body_entered` and `body_exited` are useful when arrival/departure is itself meaningful or persistent occupancy must be tracked for a separate purpose. Choose one authoritative source instead of duplicating it unnecessarily.
+
+See [physics introduction and layers/masks][physics], [Area2D usage][area_tutorial], [Area2D][area], [CollisionObject2D][collision_object], and [CharacterBody2D][character_body]. Keep monitoring enabled on the detector. Monitorable controls whether other monitoring areas can detect this area; do not treat it as a filter for which bodies it detects.
+
+<details>
+<summary>Version-sensitive troubleshooting note</summary>
+
+Godot issue [#90077][area_issue] describes a 4.2.1 reproduction in which disabling an Area2D's Monitorable option interfered with detection of StaticBody2D. The issue is archived and closed as not planned; closure does not establish a fix. Exercise feedback reports comparable behavior in a 4.7.2 environment. This is not part of the documented collision contract and should not be presumed universal in Godot 4. Leave Monitorable enabled for the sandbox and test against the specific engine version in use.
+
+</details>
 
 ## 1.8 - Applying SOLID principles to Godot
 
@@ -606,6 +817,47 @@ Making encounter state global forces explicit cleanup at level transitions, new 
 :::tip
 Prefer the smallest lifetime that satisfies the requirements. Global accessibility and persistence are separate design decisions.
 :::
+
+### Initialization is part of a dependency contract
+
+In a parent/child scene entering the tree together, `_enter_tree()` runs from parent to child, then `_ready()` runs from child to parent. See the [Node callbacks][node].
+
+```mermaid
+sequenceDiagram
+    participant P as Entity parent
+    participant H as Health child
+    P->>P: _enter_tree()
+    H->>H: _enter_tree()
+    H->>H: _ready()
+    P->>P: _ready()
+```
+
+The parent can connect to the initialized health component in its own `_ready()`, but assigning its required definition for the first time there is too late if the child already initialized in its own `_ready()`. An `@onready` variable is also not initialized during `_enter_tree()`.
+
+| Strategy | When useful | Caveat |
+| --- | --- | --- |
+| Assign exported references in the Inspector | Editor-authored components with known configuration | Validate required assignments |
+| Set dependency on a freshly instantiated scene before adding it to the tree | Factory or spawn code knows the configuration | Access the instantiated child directly; its ready-time references are not initialized yet |
+| Parent wires child in its own entry callback | Parent supplies configuration from earlier-known data | Child reference must be available without relying on parent's ready-time initialization |
+| Explicit `initialize(definition)` call after the objects are ready | Runtime dependency selection or controlled multi-step startup | Design the child not to require that input in its own `_ready()`; guard against use before initialization and repeated initialization |
+
+For example, when a HealthComponent node is built in code, configuration precedes tree insertion:
+
+```gdscript
+var health := HealthComponent.new()
+health.definition = preload("res://standard_health.tres")
+add_child(health)
+```
+
+This assumes the caller is in the tree and the Resource exists. The callback initializes the component when it becomes ready. Removing and re-adding a Node does not normally repeat its `_ready()`; pooling or reuse needs an explicit reset policy. Part 2 covers more complex dependency injection and coordination.
+
+### Tree changes and coordinate space
+
+Instantiating a PackedScene builds nodes but does not yet put them in the active tree. Parenting determines lifetime and, for ordinary Node2D children, the coordinate space used for local transforms. An item that should remain after a crate disappears belongs under a surviving world or loot container, not the destroyed crate.
+
+Capture the desired world position while the crate exists. Add the new item under its intended parent and set `global_position`, or calculate its local `position` with the intended parent's `to_local()` **before** adding it if the item needs the correct position during `_ready()`. Setting global position on an unparented node and then adding it under a transformed parent can produce a different world position.
+
+Some physics callbacks restrict tree or collision changes during physics-query flushing. Schedule the complete spawning operation if needed, rather than deferring only `add_child()` and assuming parenting already happened. `call_deferred()` queues work for idle processing; it is not an immediate call or a guarantee of exactly one frame's delay. See [Node][node], [Node2D][node2d], [scene instances][scene_instances] and [Object.call_deferred()][object]. This is an execution-order concern, not a reason to make all spawns asynchronous.
 
 ## 1.10 - Architectural ownership versus scene-tree ownership
 
@@ -695,13 +947,16 @@ Interchangeable behavior may warrant a shared contract with multiple implementat
 
 | Mistake | Better approach |
 | --- | --- |
-| Everything is a Node | Choose base classes by actual requirements. |
+| Everything is a Node | Choose base classes by actual requirements, including authoring workflow. |
 | Everything is an Autoload | Scope systems by lifetime. |
 | Deep entity inheritance | Compose independently varying capabilities. |
 | Components discover every dependency | Supply stable dependencies explicitly. |
 | Signals for every interaction | Use direct requests and event notifications intentionally. |
 | Shared Resources hold unintended shared state | Separate definition and instance. |
 | Multiple authoritative copies of state | Establish an owner and derive other representations. |
+| Notify before a transition is complete | Establish consistent state before emitting signals. |
+| Manually mirror engine-maintained overlap state without a need | Query the engine or let the appropriate callback express the event. |
+| Log invalid configuration and continue unchecked | Reject, disable, or explicitly recover before use. |
 | UI implements gameplay rules | Separate presentation and rules. |
 | Every small operation is a component | Extract coherent responsibilities. |
 | Build a framework before gameplay | Complete a feature, then evolve its structure. |
@@ -724,34 +979,368 @@ Architecture should increase your ability to build games, not increase the prere
 
 ## 1.15 - Practical exercise: the damageable entity sandbox
 
-**Objective:** Apply the principles from this chapter without constructing an elaborate framework.
+**Objective:** Build a small interactive scene in which several unrelated entities share a health capability and authored statistics, yet remain independently responsible for their behavior.
 
-| Entity | Capabilities |
+| Entity | Required behavior |
 | --- | --- |
-| Player | Movement, health |
-| Enemy | Health, automatic movement |
-| Destructible crate | Health, item drop on destruction |
+| Player | Player-controlled movement, health, a simple attack request, a distinct response to death |
+| Enemy | Automatic movement, health, a distinct response to death |
+| Destructible crate | Health, item drop when destroyed |
 
-Use the same HealthComponent implementation for all three entities. Introduce a custom Resource describing base entity statistics while keeping runtime health independent. Decide how the definition supplies initial health; it should not become another authoritative copy of current health.
+Use the same health implementation for all three. Introduce a typed custom Resource for base health statistics and assign the same definition to at least two entities. Determine how the definition supplies initial health and how effective maximum health is established. The active health of one entity must never be an authoritative value on the shared asset. For this exercise, take a snapshot of base maximum health at initialization so an asset edit during play does not alter existing instances. A live-definition policy is a legitimate alternative in other games but outside this exercise's required behavior.
 
-**Constraints:** No global event bus, gameplay-manager Autoload, generic entity framework, save/load system, UI polish requirement, or inheritance hierarchy created merely to share health.
+Provide an attack that can reach different types of damageable targets through a common behavioral contract without the attacker or Main identifying the individual enemy or crate. A local area attack is sufficient; the player does not need weapons, hit animations or target selection UI. Give the player a way to receive damage as well (an enemy attack, a hazard, a debug input, or a test call). Decide where to handle healing, death, and item spawning. Keep item drops independent of the destroyed crate's lifetime.
 
-**Acceptance criteria**
+**Technical prerequisites:** You should know how to create scenes, attach scripts, move a CharacterBody2D, assign exported references and Resources, and connect a signal. If detection or input is unfamiliar, use [CharacterBody2D movement][character_tutorial], [Area2D usage][area_tutorial], [collision layers and masks][physics], [exported properties][exports], and [input examples][input_examples] before writing your own targeting logic.
 
-- [ ] Player, enemy, and crate take damage independently.
-- [ ] Health remains within its valid bounds.
-- [ ] The health component can be tested in isolation after initialization.
-- [ ] Each entity determines its own response to death.
-- [ ] A fourth damageable entity can be added without modifying HealthComponent.
-- [ ] Changing shared base statistics does not accidentally mutate another entity's current health.
+**Constraints:** No global event bus, gameplay-manager Autoload, generic entity framework, save/load system, UI polish requirement, or inheritance hierarchy created merely to share health. Direct calls, local signals, editor-authored or code-driven composition, and a narrowly scoped world coordinator are all permitted. Start with placeholders. A fourth type need only be a minimal damageable object, not another finished character.
+
+**Optional extensions:** Reusable movement components driven by different input sources; enemy attacks; temporary maximum-health modifiers; health presentation; an attack cooldown; separate faction rules. None is required to pass. Resist the urge to turn the sandbox into a combat system.
+
+### Acceptance and verification criteria
+
+Check these behaviors with a small runtime experiment or automated test. No test framework is required. A separate test scene may instantiate only the component and its definition.
+
+| ID | Required outcome | How to verify |
+| --- | --- | --- |
+| A | Shared definition, independent state | Start two entities using the same asset at 100 maximum; damage one by 25 and confirm 75 versus 100. Edit the shared base maximum during play; existing maxima/current health remain unchanged. A new instance uses the edited value. |
+| B | Valid health and terminal death | Verify positive damage, overkill, partial and excessive healing, zero and negative arguments. Invalid configuration is rejected or explicitly recovered; an invalid component cannot silently act as a valid one. At zero, further ordinary damage and healing do not revive it. |
+| C | Consistent notifications | Connect an observer that checks the component's getters during a health-change notification. Verify that lethal damage leaves zero health and nonliving status, and that death is announced exactly once. |
+| D | Independent entity responses | Trigger each death; player loses control or shows game-over, enemy stops or disappears, crate drops exactly one item that survives its removal. No health-component changes for different responses. |
+| E | Local interaction boundary | Attack an enemy or crate when in range, then when out of range. Check that walls and the attacking entity are never damaged. Inspect that the attack logic does not hard-code target instances or interrogate their internals. |
+| F | Reuse and isolated testing | Add a fourth simple damageable type using the same health implementation; it requires no component rewrite or new target-specific routing branch. Verify the health rules without the rest of the game. |
+| G | Playable minimum | Move the player, observe automatic enemy movement, and cause damage through gameplay. Confirm the player can receive damage using the chosen mechanism. |
+
+Treat correctness criteria A–G as required outcomes, not instructions to reproduce a specific code structure. A small test script using assertions is appropriate in a debug run. Explicitly evaluate any state-changing test operation before asserting its result so it cannot disappear in a release build.
 
 <details>
 <summary>Review questions</summary>
 
-- Which object owns current health? Which owns base statistics?
-- Why is HealthComponent a Node in this implementation? Could a RefCounted health model work instead?
-- If a crate drops loot on death but a player triggers a game-over screen, where should each behavior live?
-- What concrete requirement would justify adding a combat system rather than continuing with direct damage requests?
+- Which object is authoritative over base statistics, effective maximum health, and current health?
+- If the shared asset is edited after spawning, who should be affected and why?
+- Is living status derivable from your health model? What would require a separate lifecycle state?
+- At what point can a signal listener rely on your state being consistent?
+- Why did you choose a Node or RefCounted for health? How is it configured and initialized?
+- What happens if a required definition is missing? Does reporting the problem prevent invalid operations?
+- How does an attacker discover a target, and how does it know the target can receive damage?
+- What does the attack area's mask accomplish that a group or a method check does not?
+- If a crate drops loot on death but the player triggers a game-over screen, where should each behavior live?
+- What concrete requirement would justify adding a combat system instead of continuing with direct damage requests?
+
+</details>
+
+### Reference solution and self-assessment
+
+<details>
+<summary>Reveal one worked solution after attempting the exercise</summary>
+
+This solution uses a top-down scene, editor-composed HealthComponent nodes, a single shared HealthDefinition, an Area2D for player attacks, and a scene-local coordinator for loot creation. It deliberately avoids a reusable movement system: player and enemy movement rules are small enough to write directly, and the exercise principally assesses health, ownership and interaction boundaries.
+
+**1. Prepare the data and scene**
+
+Use the exact **HealthDefinition** script from Section 1.4 and **HealthComponent** script from Section 1.6, not the earlier weak-encapsulation example. Save them as `health_definition.gd` and `health_component.gd`. Create a single `res://standard_health.tres` asset of type HealthDefinition, with maximum 100. Create the following scene tree for `sandbox.tscn`:
+
+```text
+Sandbox (Node2D, sandbox.gd)
+├── Player (CharacterBody2D, player.gd)
+│   ├── CollisionShape2D
+│   ├── Polygon2D
+│   ├── Health (Node, health_component.gd)
+│   └── AttackArea (Area2D)
+│       └── CollisionShape2D
+├── Enemy (CharacterBody2D, enemy.gd)
+│   ├── CollisionShape2D
+│   ├── Polygon2D
+│   └── Health (Node, health_component.gd)
+├── Crate (StaticBody2D, crate.gd)
+│   ├── CollisionShape2D
+│   ├── Polygon2D
+│   └── Health (Node, health_component.gd)
+├── Wall (StaticBody2D, optional)
+│   └── CollisionShape2D
+└── Drops (Node2D)
+```
+
+The literal tree keeps the construction instructions close to the Godot editor. Use different-colored Polygon2D squares (four points at ±12 on both axes) or any placeholder art for the bodies. Give each physical body a RectangleShape2D of size 24 × 24 and give AttackArea a CircleShape2D with radius 85, centered on the player. Place the player at (140, 160), crate at (200, 160), and enemy at (270, 220); the optional wall can sit elsewhere as an obstruction. Set the moving bodies' Motion Mode to Floating for top-down movement. In each Health node's Inspector, assign the **same saved** standard_health.tres file. Do not create three new embedded definitions or enable Local to Scene.
+
+Name the 2D physics layers in Project Settings. In the Inspector, check exactly the numbered boxes below, clearing defaults where not specified:
+
+| Collision object | Layer boxes | Mask boxes |
+| --- | --- | --- |
+| Player body | 2 Player | 1 Walls, 3 Enemies, 4 Props |
+| Enemy body | 3 Enemies | 1 Walls, 2 Player, 4 Props |
+| Crate body | 4 Props | 2 Player, 3 Enemies |
+| Optional wall | 1 Walls | 2 Player, 3 Enemies |
+| AttackArea | None | 3 Enemies, 4 Props |
+
+Keep Monitoring and Monitorable enabled on AttackArea. It does not need a detectable layer of its own. In Input Map, add actions `move_left`, `move_right`, `move_up`, `move_down` (WASD or arrows), `attack` (Space) and `test_damage` (H).
+
+Create another scene, `loot.tscn`, with a Node2D root and a visible gold Polygon2D diamond child (points (0, -7), (7, 0), (0, 7), (-7, 0)). No script or collision is needed for the drop. Save it and assign it to Sandbox's exported loot_scene property.
+
+**2. Player: produce intent and forward damage**
+
+```gdscript title="player.gd"
+extends CharacterBody2D
+
+@export var speed: float = 140.0
+@onready var health: HealthComponent = $Health
+@onready var attack_area: Area2D = $AttackArea
+
+func _ready() -> void:
+    if not health.is_initialized():
+        set_physics_process(false)
+        return
+    health.died.connect(_on_died)
+
+func _physics_process(_delta: float) -> void:
+    if not health.is_alive():
+        return
+    var direction := Input.get_vector(
+        "move_left", "move_right", "move_up", "move_down"
+    )
+    velocity = direction * speed
+    move_and_slide()
+    if Input.is_action_just_pressed("attack"):
+        attack()
+    if Input.is_action_just_pressed("test_damage"):
+        take_damage(25)
+
+func attack() -> void:
+    if not health.is_alive():
+        return
+    for body in attack_area.get_overlapping_bodies():
+        if body == self or body.is_queued_for_deletion():
+            continue
+        if body.has_method("take_damage"):
+            body.call("take_damage", 25)
+
+func take_damage(amount: int) -> void:
+    health.take_damage(amount)
+
+func _on_died() -> void:
+    velocity = Vector2.ZERO
+    set_physics_process(false)
+    modulate = Color.GRAY
+```
+
+The attack is a simple area hit affecting all eligible overlapping bodies. The debug input supplies incoming player damage without requiring more combat infrastructure. Each attack uses the most recent completed physics overlap results; no maintained target array is needed. The root forwards the request so the attacker never has to know the target's concrete scene class or how it implements health. The player's death leaves the body present but disabled.
+
+**3. Enemy: automatic movement and its own death policy**
+
+```gdscript title="enemy.gd"
+extends CharacterBody2D
+
+@export var speed: float = 35.0
+@onready var health: HealthComponent = $Health
+
+var _origin: Vector2
+var _direction: float = 1.0
+
+func _ready() -> void:
+    if not health.is_initialized():
+        set_physics_process(false)
+        return
+    _origin = position
+    health.died.connect(_on_died)
+
+func _physics_process(_delta: float) -> void:
+    if not health.is_alive():
+        return
+    velocity = Vector2(_direction * speed, 0.0)
+    if move_and_slide() or absf(position.x - _origin.x) >= 40.0:
+        _direction = -_direction
+
+func take_damage(amount: int) -> void:
+    health.take_damage(amount)
+
+func _on_died() -> void:
+    set_physics_process(false)
+    queue_free()
+```
+
+The small patrol is deliberately simple and not a general movement or AI system. The player and enemy differ in how they obtain movement intent; a shared movement component is a reasonable optional improvement when that shared behavior becomes substantial.
+
+**4. Crate: ask the world to create a surviving drop**
+
+```gdscript title="crate.gd"
+extends StaticBody2D
+
+signal loot_requested(world_position: Vector2)
+
+@onready var health: HealthComponent = $Health
+
+func _ready() -> void:
+    if health.is_initialized():
+        health.died.connect(_on_died)
+
+func take_damage(amount: int) -> void:
+    health.take_damage(amount)
+
+func _on_died() -> void:
+    loot_requested.emit(global_position)
+    queue_free()
+```
+
+The crate knows when its destruction should produce a drop but does not know where spawned items are stored. Connect its loot_requested signal to Sandbox's `_on_loot_requested` method using the editor's Node/Signals dock. This is a single explicit scene connection, not a registry of hard-coded damage targets.
+
+```gdscript title="sandbox.gd"
+extends Node2D
+
+@export var loot_scene: PackedScene
+@onready var drops: Node2D = $Drops
+
+func _on_loot_requested(world_position: Vector2) -> void:
+    _spawn_loot.call_deferred(world_position)
+
+func _spawn_loot(world_position: Vector2) -> void:
+    if loot_scene == null:
+        push_error("Sandbox requires a loot scene.")
+        return
+    var instance := loot_scene.instantiate()
+    var item := instance as Node2D
+    if item == null:
+        instance.free()
+        push_error("Loot scene must have a Node2D root.")
+        return
+    item.position = drops.to_local(world_position)
+    drops.add_child(item)
+```
+
+The crate captures a position before removal. Sandbox owns the surviving Drops container and defers the complete spawn operation, not just parenting. Position is converted relative to the intended parent before it is added. The drop has the correct starting position even if the container is translated. The world is an appropriate coordinator for this cross-lifetime operation, while it plays no role in selecting combat targets.
+
+**5. Resulting interaction**
+
+```mermaid
+sequenceDiagram
+    participant P as Player
+    participant Area as AttackArea
+    participant C as Crate
+    participant H as Crate Health
+    participant S as Sandbox
+    P->>Area: get_overlapping_bodies()
+    Area-->>P: Candidate bodies
+    P->>C: take_damage(25)
+    C->>H: take_damage(25)
+    H->>H: Update authoritative health
+    alt Lethal damage
+        H-->>C: died
+        C-->>S: loot_requested(world_position)
+        S->>S: Schedule drop spawn
+        C->>C: queue_free()
+        S->>S: Create drop under Drops
+    end
+```
+
+The signal notifies the crate of death after health is consistent. The crate's loot signal expresses a request to the world based on the crate's own death policy. The later spawn does not require the destroyed crate to remain alive.
+
+**6. Verify in isolation**
+
+Create an alternative test scene with a Node root and attach the following script. Run it separately in the editor (debug mode). This test creates a common Resource in code instead of saving another authored asset. It performs the important operations outside assertions; the checks themselves are debug assertions.
+
+```gdscript title="health_test.gd"
+extends Node
+
+var _death_count: int = 0
+var _observations: int = 0
+
+func _ready() -> void:
+    var shared := HealthDefinition.new()
+    shared.max_health = 100
+    var a := _make_health(shared)
+    var b := _make_health(shared)
+    a.health_changed.connect(_on_health_changed.bind(a))
+    a.died.connect(_on_died)
+
+    var changed := a.take_damage(25)
+    assert(changed)
+    assert(a.get_health() == 75 and b.get_health() == 100)
+
+    shared.max_health = 120
+    var c := _make_health(shared)
+    assert(a.get_max_health() == 100 and a.get_health() == 75)
+    assert(b.get_max_health() == 100 and b.get_health() == 100)
+    assert(c.get_max_health() == 120 and c.get_health() == 120)
+
+    changed = a.heal(10)
+    assert(changed and a.get_health() == 85)
+    changed = a.heal(500)
+    assert(changed and a.get_health() == 100)
+    changed = a.heal(1)
+    assert(not changed)
+    changed = a.take_damage(0)
+    assert(not changed)
+    changed = a.take_damage(-5)
+    assert(not changed and a.get_health() == 100)
+    changed = a.heal(-5)
+    assert(not changed and a.get_health() == 100)
+
+    changed = a.take_damage(500)
+    assert(changed and a.get_health() == 0 and not a.is_alive())
+    changed = a.take_damage(5)
+    assert(not changed)
+    changed = a.heal(5)
+    assert(not changed)
+    assert(_death_count == 1 and _observations == 4)
+
+    var invalid := HealthDefinition.new()
+    invalid.max_health = -1
+    var bad := _make_health(invalid)
+    var missing := _make_health(null)
+    assert(not bad.is_initialized() and not missing.is_initialized())
+    changed = bad.take_damage(1)
+    assert(not changed)
+    changed = missing.heal(1)
+    assert(not changed)
+
+    print("Health checks completed.")
+
+func _make_health(data: HealthDefinition) -> HealthComponent:
+    var component := HealthComponent.new()
+    component.definition = data
+    add_child(component)
+    return component
+
+func _on_health_changed(
+    current: int, maximum: int, component: HealthComponent
+) -> void:
+    _observations += 1
+    assert(current == component.get_health())
+    assert(maximum == component.get_max_health())
+    assert(current >= 0 and current <= maximum)
+    assert(component.is_alive() == (current > 0))
+
+func _on_died() -> void:
+    _death_count += 1
+```
+
+The two negative-argument warnings and two invalid-definition errors are deliberate test cases, not unexpected failures. The test checks state after insertion into the active tree, where initialization has run. If any assertion stops the test, investigate before accepting it. With the scene running normally, the children are freed with the test root.
+
+**7. Self-assessment against the acceptance criteria**
+
+| ID | Evidence to collect for this solution |
+| --- | --- |
+| A | Isolated test checks a and b sharing the same definition and c initialized after the asset change. |
+| B | Isolated test checks positive, zero and negative inputs, healing bounds, overkill, terminal death, and missing/invalid configuration. |
+| C | Isolated test queries the sender during each health notification and counts death signals. |
+| D | In the sandbox, press H four times: player turns gray and stops moving. Attack enemy four times in range: it disappears. Attack crate four times: one gold drop remains after crate removal. Restart between experiments for consistent starting conditions. |
+| E | Attack away from targets: no health changes. Approach a target, wait for a physics update, attack: its health decreases. Stand at the optional wall: attacks do not affect the wall or player. Use Remote Inspector or a debugger to observe Health values. |
+| F | Duplicate the crate's scene arrangement as a different prop, reusing the Health script and definition. To make it a distinct type, attach a small new root script exposing the same take_damage contract and reacting to death in its own way (e.g., simply disappearing without loot). Verify that it can be attacked using layer 4 without altering player or health code. |
+| G | Use movement controls, watch the enemy patrol, press Space in attack range, and use H to damage the player. |
+
+The table describes the evidence a reader should gather, not a requirement to match this implementation line by line.
+
+**Architectural trade-offs**
+
+- Node components simplify the editor workflow; a plain RefCounted health model with constructor-injected configuration would also isolate the rules. A Node wrapper would be useful only if scene integration warrants it.
+- The health API rejects invalid operations and logs authored configuration failures; a game requiring detailed error reasons could return a richer result.
+- The entity's forwarding method preserves a stable damage boundary across unrelated CharacterBody2D and StaticBody2D roots. An explicit reference to a typed damage receiver could be preferable in a system with more complex hitboxes.
+- Duck typing is sufficient for this sandbox. Method presence does not prove semantic correctness, and adding enemies with different combat semantics would require revisiting the contract.
+- The SceneTree, collision filtering, terminal death, and authored definitions establish the essential architecture. Direct movement, simple colors, and a debug damage input are scope choices, not design requirements.
+- An overlapping area is not a complete combat model. Factions, armor, blocking, instantaneous hit queries, animation timing, persistent corpses, and revival deserve explicit policies only when required.
+
+**Finish condition:** If your own implementation satisfies A–G and you can explain its state authority, lifetime, communication boundaries and scope trade-offs, it is a successful solution even if the class structure differs. Do not add optional systems merely to resemble a particular example.
+
+**Verification status:** The printed health test and an equivalent sandbox scene assembled from the listed nodes and scripts were executed headlessly using Godot 4.8.stable. The component checks passed, and a separate integration test verified player movement, enemy patrol, independent health, overlap filtering, enemy removal, exactly one surviving crate drop at the correct world position, player death, and reuse by a fourth damageable prop. This does not verify visual presentation, keyboard mappings in the reader’s project, or behavior on all Godot 4 minor versions.
 
 </details>
 
@@ -768,6 +1357,12 @@ Use the same HealthComponent implementation for all three entities. Introduce a 
 - [Autoloads versus regular nodes][autoload_tradeoffs] and [Singletons (Autoload)][autoload] - global accessibility and lifetime.
 - [Resources][resources] and [Resource API][resource] - serialization, sharing, and duplication.
 - [Object][object], [RefCounted][refcounted], [Node][node], and [PackedScene][packedscene] - engine API details.
+
+- [Exported properties][exports], [GDScript built-ins][gdscript_api] and [GlobalScope][globalscope] - Inspector hints, assertions and runtime diagnostics.
+- [Using signals][signals], [groups][groups] and [scene instances][scene_instances] - local communication, discovery and initialization.
+- [Physics introduction][physics], [Using Area2D][area_tutorial], [Area2D API][area], [CollisionObject2D][collision_object], [CharacterBody2D][character_body] and [Using CharacterBody2D][character_tutorial] - detection and physical motion.
+- [Node2D][node2d] and [input examples][input_examples] - transforms and input.
+- [Godot issue #90077][area_issue] - version-sensitive Area2D monitoring report, not an API reference.
 
 ### Game architecture literature
 
@@ -800,3 +1395,19 @@ You should now be able to reason about object types, configuration and runtime s
 [update]: https://gameprogrammingpatterns.com/update-method.html
 [gdquest]: https://www.gdquest.com/library/design_patterns_intro/
 [injection]: https://www.gdquest.com/library/glossary/dependency_injection/
+
+[exports]: https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/gdscript_exports.html
+[gdscript_api]: https://docs.godotengine.org/en/stable/classes/class_@gdscript.html
+[globalscope]: https://docs.godotengine.org/en/stable/classes/class_@globalscope.html
+[signals]: https://docs.godotengine.org/en/stable/getting_started/step_by_step/signals.html
+[groups]: https://docs.godotengine.org/en/stable/tutorials/scripting/groups.html
+[physics]: https://docs.godotengine.org/en/stable/tutorials/physics/physics_introduction.html
+[area_tutorial]: https://docs.godotengine.org/en/stable/tutorials/physics/using_area_2d.html
+[area]: https://docs.godotengine.org/en/stable/classes/class_area2d.html
+[collision_object]: https://docs.godotengine.org/en/stable/classes/class_collisionobject2d.html
+[character_body]: https://docs.godotengine.org/en/stable/classes/class_characterbody2d.html
+[character_tutorial]: https://docs.godotengine.org/en/stable/tutorials/physics/using_character_body_2d.html
+[node2d]: https://docs.godotengine.org/en/stable/classes/class_node2d.html
+[scene_instances]: https://docs.godotengine.org/en/stable/tutorials/scripting/nodes_and_scene_instances.html
+[input_examples]: https://docs.godotengine.org/en/stable/tutorials/inputs/input_examples.html
+[area_issue]: https://github.com/godotengine/godot/issues/90077
