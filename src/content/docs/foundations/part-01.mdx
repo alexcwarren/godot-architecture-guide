@@ -178,10 +178,12 @@ extends Resource
 
 Create separate `.tres` assets using this class. Each represents a different weapon definition without requiring another weapon script.
 
-```text
-                 WeaponDefinition.gd (schema)
-                  /          |          \
-            rifle.tres   bow.tres    staff.tres
+```mermaid
+flowchart TB
+    Definition["WeaponDefinition.gd (schema)"]
+    Definition --> Rifle["rifle.tres"]
+    Definition --> Bow["bow.tres"]
+    Definition --> Staff["staff.tres"]
 ```
 
 Resources can contain methods and polymorphic behavior as well as data. A Resource representing a configurable effect might implement an `apply()` method, with subclasses for healing or damage. Parts 4 and 5 will explore this approach further.
@@ -242,10 +244,10 @@ func fire() -> void:
 
 If two characters reference the same Resource instance, firing either weapon changes the ammunition seen by both. Godot normally caches Resources loaded from the same path; see [Resources][resources] and the [Resource API][resource]. This simplified example also omits empty-magazine validation.
 
-```text
-Player A ──┐
-           ├── rifle.tres (one mutable instance)
-Player B ──┘     current_ammo: 29
+```mermaid
+flowchart TB
+    PlayerA["Player A"] -->|references| Rifle["rifle.tres<br/>One mutable instance<br/>current_ammo: 29"]
+    PlayerB["Player B"] -->|references| Rifle
 ```
 
 ### Improved implementation
@@ -282,11 +284,12 @@ print(player_weapon.current_ammo) # 29
 print(enemy_weapon.current_ammo)  # 30
 ```
 
-```text
-Player A -> WeaponInstance A (ammo: 29) ──┐
-                                        ├── rifle.tres
-Player B -> WeaponInstance B (ammo: 30) ──┘   max_ammo: 30
-                                             base_damage: 10
+```mermaid
+flowchart TB
+    PlayerA["Player A"] --> InstanceA["WeaponInstance A<br/>ammo: 29"]
+    PlayerB["Player B"] --> InstanceB["WeaponInstance B<br/>ammo: 30"]
+    InstanceA -->|references| Rifle["rifle.tres<br/>max_ammo: 30<br/>base_damage: 10"]
+    InstanceB -->|references| Rifle
 ```
 
 | Operation | Shared mutable weapon: A / B | Separate instances: A / B |
@@ -316,24 +319,26 @@ Inheritance expresses specialization. Composition assembles capabilities.
 
 A shallow hierarchy may be perfectly reasonable:
 
-```text
-Character
-├── Player
-└── Enemy
-    ├── FlyingEnemy
-    └── GroundEnemy
+```mermaid
+classDiagram
+    direction TB
+    Character <|-- Player
+    Character <|-- Enemy
+    Enemy <|-- FlyingEnemy
+    Enemy <|-- GroundEnemy
 ```
 
 But independently varying capabilities can create a combinatorial problem:
 
-```text
-Enemy
-├── FlyingEnemy
-│   ├── FlyingRangedEnemy
-│   └── FlyingMeleeEnemy
-└── GroundEnemy
-    ├── GroundRangedEnemy
-    └── GroundMeleeEnemy
+```mermaid
+classDiagram
+    direction TB
+    Enemy <|-- FlyingEnemy
+    Enemy <|-- GroundEnemy
+    FlyingEnemy <|-- FlyingRangedEnemy
+    FlyingEnemy <|-- FlyingMeleeEnemy
+    GroundEnemy <|-- GroundRangedEnemy
+    GroundEnemy <|-- GroundMeleeEnemy
 ```
 
 Where should regeneration live if both ground and flying enemies can regenerate? Adding subclasses for every combination makes structural reuse difficult.
@@ -436,17 +441,15 @@ func heal(amount: int) -> void:
 
 This example assumes initialization has completed before use, maximum health stays fixed during gameplay, and observers do not recursively mutate health during signal delivery. A production system permitting runtime maximum-health changes or reentrant reactions needs an explicit policy. Part 2 discusses initialization, and Part 3 will discuss notification timing.
 
-```text
-Damage source ── take_damage() ──┐
-                                v
-                          HealthComponent
-                          owns health and rules
-                                ^
-Healing source ───── heal() ────┘
-
-HealthComponent ── health_changed ──> Health UI
-                └─ died ────────────> Character controller
+```mermaid
+flowchart TB
+    Damage["Damage source"] -->|"take_damage()"| Health["HealthComponent<br/>Owns health and rules"]
+    Healing["Healing source"] -->|"heal()"| Health
+    Health -.->|health_changed| UI["Health UI"]
+    Health -.->|died| Controller["Character controller"]
 ```
+
+Solid arrows represent method calls; dashed arrows represent signal notifications.
 
 The component validates requests, changes its own state, and notifies interested objects. It does not know how a character's death animation works, whether a health bar exists, or where damage originated. A character can determine its own death response without changing the health implementation.
 
@@ -499,11 +502,20 @@ Godot's [scene organization guidance][scenes] favors independent scenes and expl
 
 Cohesion describes how closely related the responsibilities inside an object are. A health component should implement health behavior. Footsteps, inventory capacity, quest progress, and pause menus have no compelling reason to live there.
 
-```text
-Tangled:                 Focused:
-Enemy -> UI internals    Enemy -> HealthComponent
-      -> Player XP      Session -> reward policy
-      -> quest rules     HUD -> score model
+```mermaid
+flowchart TB
+    subgraph Tangled["Tangled dependencies"]
+        direction TB
+        EnemyA["Enemy"] --> UI["UI internals"]
+        EnemyA --> XP["Player XP"]
+        EnemyA --> Quest["Quest rules"]
+    end
+    subgraph Focused["Focused dependencies"]
+        direction TB
+        EnemyB["Enemy"] --> Health["HealthComponent"]
+        Session["Session"] --> Reward["Reward policy"]
+        HUD["HUD"] --> Score["Score model"]
+    end
 ```
 
 Aim for high cohesion and appropriately low coupling, not zero coupling. A movement controller depending on CharacterBody2D may be entirely appropriate. Removing useful dependencies can introduce unnecessary indirection.
@@ -567,16 +579,15 @@ This example reduces dependence on a particular player or enemy scene. Strictly 
 
 Before asking whether something should be an Autoload, ask how long it should exist.
 
-```text
-Application lifetime
-├── Settings, platform services, persistence service
-└── Game session lifetime
-    ├── Party, quest progress, persistent world state
-    └── Level / encounter lifetime
-        ├── Spawners, local AI, encounter rules
-        └── Entity lifetime
-            ├── Health, movement, local behavior
-            └── Temporary effects
+```mermaid
+flowchart TB
+    Application["Application lifetime<br/>Settings, platform services,<br/>persistence service"]
+    Session["Game session lifetime<br/>Party, quest progress,<br/>persistent world state"]
+    Level["Level / encounter lifetime<br/>Spawners, local AI,<br/>encounter rules"]
+    Entity["Entity lifetime<br/>Health, movement, local behavior,<br/>temporary effects"]
+    Application --> Session
+    Session --> Level
+    Level --> Entity
 ```
 
 | Lifetime | Typical responsibility | Starting implementation |
@@ -585,6 +596,8 @@ Application lifetime
 | Level | Encounter objectives, spawning | Level-owned controller |
 | Session | Campaign, inventory, quests | Session model or persistent session node |
 | Application | Settings, platform integration | Application-owned service; possibly Autoload |
+
+Arrows show progressively narrower lifetime scopes, not mandatory scene-tree relationships.
 
 A session survives level transitions but should reset for a new game. An encounter typically disappears with its level. An application service can survive both. A save service may have application lifetime even though the data it saves belongs to a session.
 
@@ -623,17 +636,19 @@ The engine's `Node.owner` property has a distinct serialization purpose; it is n
 
 The following is a reasonable starting point for a moderately complex single-player game, not a mandatory template.
 
-```text
-Main                          (application composition root)
-├── GameSession               (active playthrough)
-│   ├── World                 (current physical gameplay entities)
-│   ├── SessionState          (persistent runtime information)
-│   └── GameplaySystems       (cross-entity coordination)
-└── UI                        (presentation and user intent)
-
-Optional application-wide Autoloads:
-    SettingsService
-    SaveService
+```mermaid
+flowchart TB
+    Main["Main<br/>Application composition root"]
+    Session["GameSession<br/>Active playthrough"]
+    Main --> Session
+    Main --> UI["UI<br/>Presentation and user intent"]
+    Session --> World["World<br/>Current physical gameplay entities"]
+    Session --> State["SessionState<br/>Persistent runtime information"]
+    Session --> Systems["GameplaySystems<br/>Cross-entity coordination"]
+    subgraph Optional["Optional application-wide Autoloads"]
+        Settings["SettingsService"]
+        Save["SaveService"]
+    end
 ```
 
 Main assembles major subsystems. GameSession owns the active playthrough and survives replacement of World. SessionState is the authority for persistent gameplay information; GameplaySystems coordinates behavior that does not belong to a single entity. UI presents information and forwards user intent rather than independently implementing gameplay rules.
@@ -663,14 +678,15 @@ Use this table when introducing a new capability.
 
 ### Implementation selector
 
-```text
-Needs scene-tree facilities?
-  Yes -> Start with a Node or specialized Node subtype.
-  No  -> Needs editor-authored, serializable asset configuration?
-           Yes -> Start with Resource.
-           No  -> Needs independent mutable runtime state?
-                    Yes -> Start with RefCounted.
-                    No  -> Consider a static function or simple object.
+```mermaid
+flowchart TB
+    Tree{"Needs scene-tree facilities?"}
+    Tree -->|Yes| Node["Start with Node or a specialized Node subtype"]
+    Tree -->|No| Asset{"Needs editor-authored,<br/>serializable asset configuration?"}
+    Asset -->|Yes| Resource["Start with Resource"]
+    Asset -->|No| Runtime{"Needs independent mutable<br/>runtime state?"}
+    Runtime -->|Yes| RefCounted["Start with RefCounted"]
+    Runtime -->|No| Static["Consider a static function or simple object"]
 ```
 
 Interchangeable behavior may warrant a shared contract with multiple implementations regardless of the chosen base class. If both physics participation and asset configuration are required, compose a Node with a Resource instead of treating the selection as exclusive.
